@@ -20,6 +20,8 @@ local InfoMessage = require("ui/widget/infomessage")
 local InputContainer = require("ui/widget/container/inputcontainer")
 local Menu = require("ui/widget/menu")
 local UIManager = require("ui/uimanager")
+local ffi = require("ffi")
+ffi.cdef[[ void _exit(int status); ]]
 
 if not Device.isXreal or not Device:isXreal() then
     return { disabled = true }
@@ -67,48 +69,44 @@ function XrealPlugin:init()
 
     self:applyGestureConfig()
 
-    -- Give this plugin its own key_events table
-    self.key_events = {}
-    if self.ui.document then
-        -- Override default reader Up/Down/Press/Back so 4 temple buttons work cleanly
-        if self.ui.rolling and self.ui.rolling.key_events then
-            self.ui.rolling.key_events.MoveUp = nil
-            self.ui.rolling.key_events.MoveDown = nil
+    -- Intercept the 4 XREAL temple keys at self.ui.handleEvent BEFORE propagateEvent(),
+    -- because WidgetContainer:handleEvent dispatches to child modules (rolling/paging/
+    -- keyselection/config/back) before checking self.ui.key_events.
+    -- Popup menus/dialogs are above self.ui in UIManager's window stack, so they receive
+    -- Up/Down/Press/Back normally when open.
+    if not self.ui._xreal_wrapped then
+        self.ui._xreal_wrapped = true
+        local plugin = self
+        local orig_handle = self.ui.handleEvent
+        self.ui.handleEvent = function(ui, event)
+            if event and event.handler == "onKeyPress" and event.args and event.args[1] then
+                local k = event.args[1].key
+                if ui.document then
+                    if k == "Up" then
+                        return orig_handle(ui, Event:new("GotoViewRel", -1))
+                    elseif k == "Down" then
+                        return orig_handle(ui, Event:new("GotoViewRel", 1))
+                    elseif k == "Press" or k == "Back" then
+                        plugin:showXrealMenu()
+                        return true
+                    end
+                else
+                    if k == "Back" then
+                        plugin:showXrealMenu()
+                        return true
+                    end
+                end
+            end
+            return orig_handle(ui, event)
         end
-        if self.ui.paging and self.ui.paging.key_events then
-            self.ui.paging.key_events.GotoNextPos = nil
-            self.ui.paging.key_events.GotoPrevPos = nil
-        end
-        if self.ui.config and self.ui.config.key_events then
-            self.ui.config.key_events.ShowConfigMenu = nil
-        end
-        if self.ui.link and self.ui.link.key_events then
-            self.ui.link.key_events.GotoSelectedPageLink = nil
-        end
-        if self.ui.back and self.ui.back.key_events then
-            self.ui.back.key_events.Back = nil
-        end
-
-        self.key_events.XrealVolPrev = { { "Up" }, event = "GotoViewRel", args = -1 }
-        self.key_events.XrealVolNext = { { "Down" }, event = "GotoViewRel", args = 1 }
-        self.key_events.XrealMenuPress = { { "Press" }, event = "XrealShowMenu" }
-        self.key_events.XrealMenuBack = { { "Back" }, event = "XrealShowMenu" }
-    else
-        -- In FileManager: Up/Down/Press navigate & open books, Back (ALT) opens XREAL Menu
-        self.key_events.XrealMenuBack = { { "Back" }, event = "XrealShowMenu" }
     end
 
     self:schedulePoll()
 
-    -- Show a short controls hint once per session when opening the first book
-    if self.ui.document and not _G._xreal_hint_shown then
-        _G._xreal_hint_shown = true
-        UIManager:scheduleIn(0.6, function()
-            UIManager:show(InfoMessage:new{
-                text = "Управление XREAL:\n− / + : листать страницы\nX или ALT : открыть меню\n2× стук по дужкам / кивок : без рук",
-                timeout = 3.5,
-            })
-        end)
+    local th = os.getenv("XREAL_TEST_HOOK")
+    if th and not _G._xreal_test_started then
+        _G._xreal_test_started = true
+        dofile(th)
     end
 end
 
@@ -356,7 +354,11 @@ function XrealPlugin:showXrealMenu()
             if self.ui and self.ui.document and self.ui.onClose then
                 pcall(self.ui.onClose, self.ui)
             end
-            UIManager:quit(0, true)
+            pcall(function() G_reader_settings:flush() end)
+            if Device.screen and Device.screen.close then
+                pcall(Device.screen.close, Device.screen)
+            end
+            ffi.C._exit(0)
         end,
     })
 
