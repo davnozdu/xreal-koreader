@@ -41,7 +41,7 @@ local MARGIN_PRESETS = {
     { text = "Комиксы / PDF (поля 10×10 px)",          h = 10,  v = 10 },
 }
 
-local FONT_SIZES = { 20, 24, 28, 32, 36, 42 }
+local FONT_SIZES = { 12, 14, 16, 18, 20, 22, 24, 28, 32, 36 }
 local LINE_SPACINGS = { 115, 125, 135, 150 }
 
 local XrealPlugin = InputContainer:extend{
@@ -121,10 +121,19 @@ function XrealPlugin:applyGestureConfig()
     end
 end
 
+function XrealPlugin:persistSetting(key, value)
+    G_reader_settings:saveSetting(key, value)
+    pcall(function() G_reader_settings:flush() end)
+    if self.ui and self.ui.doc_settings then
+        self.ui.doc_settings:saveSetting(key, value)
+        pcall(function() self.ui.doc_settings:flush() end)
+    end
+end
+
 function XrealPlugin:setFilter(mode, show_toast)
     mode = mode % 4
     self.filter_mode = mode
-    G_reader_settings:saveSetting("xreal_color_filter", mode)
+    self:persistSetting("xreal_color_filter", mode)
     if Device.screen and Device.screen.setColorFilter then
         Device.screen:setColorFilter(mode)
     end
@@ -137,20 +146,35 @@ function XrealPlugin:setFilter(mode, show_toast)
 end
 
 function XrealPlugin:applyFontSize(size)
-    G_reader_settings:saveSetting("copt_font_size", size)
+    self:persistSetting("copt_font_size", size)
     if self.ui and self.ui.document then
         self.ui:handleEvent(Event:new("SetFontSize", size))
+        if self.ui.saveSettings then pcall(self.ui.saveSettings, self.ui) end
     end
     UIManager:show(InfoMessage:new{
-        text = string.format("Размер шрифта: %d", size),
+        text = string.format("Размер шрифта: %d (сохранено)", size),
         timeout = 1.2,
     })
 end
 
+function XrealPlugin:applyVisiblePages(pages)
+    pages = (pages == 2) and 2 or 1
+    self:persistSetting("copt_visible_pages", pages)
+    if self.ui and self.ui.document then
+        self.ui:handleEvent(Event:new("SetVisiblePages", pages))
+        if self.ui.saveSettings then pcall(self.ui.saveSettings, self.ui) end
+    end
+    UIManager:show(InfoMessage:new{
+        text = (pages == 2) and "Режим: 2 страницы (разворот)" or "Режим: 1 страница",
+        timeout = 1.3,
+    })
+end
+
 function XrealPlugin:applyLineSpacing(pct)
-    G_reader_settings:saveSetting("copt_line_spacing", pct)
+    self:persistSetting("copt_line_spacing", pct)
     if self.ui and self.ui.document then
         self.ui:handleEvent(Event:new("SetLineSpace", pct))
+        if self.ui.saveSettings then pcall(self.ui.saveSettings, self.ui) end
     end
     UIManager:show(InfoMessage:new{
         text = string.format("Межстрочный интервал: %d%%", pct),
@@ -159,11 +183,12 @@ function XrealPlugin:applyLineSpacing(pct)
 end
 
 function XrealPlugin:applyMarginPreset(h, v)
-    G_reader_settings:saveSetting("copt_h_page_margins", { h, h })
-    G_reader_settings:saveSetting("copt_t_page_margin", v)
-    G_reader_settings:saveSetting("copt_b_page_margin", v)
+    self:persistSetting("copt_h_page_margins", { h, h })
+    self:persistSetting("copt_t_page_margin", v)
+    self:persistSetting("copt_b_page_margin", v)
     if self.ui and self.ui.document then
         self.ui:handleEvent(Event:new("SetPageMargins", { h, v, h, v }))
+        if self.ui.saveSettings then pcall(self.ui.saveSettings, self.ui) end
     end
     UIManager:show(InfoMessage:new{
         text = string.format("Поля обновлены: %d×%d px", h, v),
@@ -193,8 +218,12 @@ function XrealPlugin:openSubMenu(title, items)
 end
 
 function XrealPlugin:showXrealMenu()
-    local cur_font = G_reader_settings:readSetting("copt_font_size") or 28
-    local cur_ls = G_reader_settings:readSetting("copt_line_spacing") or 135
+    local cur_font = (self.ui and self.ui.doc_settings and self.ui.doc_settings:readSetting("copt_font_size"))
+        or G_reader_settings:readSetting("copt_font_size") or 16
+    local cur_ls = (self.ui and self.ui.doc_settings and self.ui.doc_settings:readSetting("copt_line_spacing"))
+        or G_reader_settings:readSetting("copt_line_spacing") or 135
+    local cur_pages = (self.ui and self.ui.doc_settings and self.ui.doc_settings:readSetting("copt_visible_pages"))
+        or G_reader_settings:readSetting("copt_visible_pages") or 1
     local sens_names = { [0] = "Низкая", [1] = "Средняя", [2] = "Высокая" }
 
     local items = {}
@@ -240,7 +269,7 @@ function XrealPlugin:showXrealMenu()
             callback = function()
                 local sub = {
                     { text = "Крупнее (+2)", callback = function() self:applyFontSize(cur_font + 2) end },
-                    { text = "Мельче (−2)",  callback = function() self:applyFontSize(math.max(14, cur_font - 2)) end },
+                    { text = "Мельче (−2)",  callback = function() self:applyFontSize(math.max(10, cur_font - 2)) end },
                 }
                 for _, sz in ipairs(FONT_SIZES) do
                     local mark = (cur_font == sz) and "[x] " or "[ ] "
@@ -250,6 +279,13 @@ function XrealPlugin:showXrealMenu()
                     })
                 end
                 self:openSubMenu("Размер шрифта", sub)
+            end,
+        })
+
+        table.insert(items, {
+            text = (cur_pages == 2) and "Страниц на экране: 2 (разворот)" or "Страниц на экране: 1",
+            callback = function()
+                self:applyVisiblePages((cur_pages == 2) and 1 or 2)
             end,
         })
 
@@ -294,7 +330,7 @@ function XrealPlugin:showXrealMenu()
         text = "Двойной стук по дужкам: " .. (self.tap_enabled and "ВКЛ" or "ВЫКЛ"),
         callback = function()
             self.tap_enabled = not self.tap_enabled
-            G_reader_settings:saveSetting("xreal_tap_enabled", self.tap_enabled)
+            self:persistSetting("xreal_tap_enabled", self.tap_enabled)
             self:applyGestureConfig()
             UIManager:show(InfoMessage:new{
                 text = self.tap_enabled and "Двойной стук: ВКЛ" or "Двойной стук: ВЫКЛ",
@@ -311,7 +347,7 @@ function XrealPlugin:showXrealMenu()
                     text = self.head_enabled and "Выключить кивок головой" or "Включить кивок головой",
                     callback = function()
                         self.head_enabled = not self.head_enabled
-                        G_reader_settings:saveSetting("xreal_head_enabled", self.head_enabled)
+                        self:persistSetting("xreal_head_enabled", self.head_enabled)
                         self:applyGestureConfig()
                         UIManager:show(InfoMessage:new{
                             text = self.head_enabled and "Кивок головой: ВКЛ" or "Кивок головой: ВЫКЛ",
@@ -323,7 +359,7 @@ function XrealPlugin:showXrealMenu()
                     text = (self.head_sens == 0 and "[x] " or "[ ] ") .. "Чувствительность: Низкая",
                     callback = function()
                         self.head_sens = 0
-                        G_reader_settings:saveSetting("xreal_head_sens", 0)
+                        self:persistSetting("xreal_head_sens", 0)
                         self:applyGestureConfig()
                     end,
                 },
@@ -331,7 +367,7 @@ function XrealPlugin:showXrealMenu()
                     text = (self.head_sens == 1 and "[x] " or "[ ] ") .. "Чувствительность: Средняя",
                     callback = function()
                         self.head_sens = 1
-                        G_reader_settings:saveSetting("xreal_head_sens", 1)
+                        self:persistSetting("xreal_head_sens", 1)
                         self:applyGestureConfig()
                     end,
                 },
@@ -339,7 +375,7 @@ function XrealPlugin:showXrealMenu()
                     text = (self.head_sens == 2 and "[x] " or "[ ] ") .. "Чувствительность: Высокая",
                     callback = function()
                         self.head_sens = 2
-                        G_reader_settings:saveSetting("xreal_head_sens", 2)
+                        self:persistSetting("xreal_head_sens", 2)
                         self:applyGestureConfig()
                     end,
                 },
@@ -351,8 +387,9 @@ function XrealPlugin:showXrealMenu()
     table.insert(items, {
         text = "Выйти в лаунчер",
         callback = function()
-            if self.ui and self.ui.document and self.ui.onClose then
-                pcall(self.ui.onClose, self.ui)
+            if self.ui and self.ui.document then
+                if self.ui.saveSettings then pcall(self.ui.saveSettings, self.ui) end
+                if self.ui.onClose then pcall(self.ui.onClose, self.ui) end
             end
             pcall(function() G_reader_settings:flush() end)
             if Device.screen and Device.screen.close then
