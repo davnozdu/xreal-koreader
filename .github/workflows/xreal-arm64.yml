@@ -23,7 +23,7 @@ jobs:
 
       - name: Checkout required submodules
         run: |
-          git submodule update --init --depth 1 --jobs 4 base resources/fonts l10n
+          git submodule update --init --recursive --depth 1 --jobs 4 base resources/fonts l10n
 
       - name: Install host build dependencies
         run: |
