@@ -17,6 +17,7 @@ local InfoMessage = require("ui/widget/infomessage")
 local InputContainer = require("ui/widget/container/inputcontainer")
 local Menu = require("ui/widget/menu")
 local UIManager = require("ui/uimanager")
+local time = require("ui/time")
 local ffi = require("ffi")
 ffi.cdef[[ void _exit(int status); ]]
 
@@ -51,10 +52,10 @@ local AUTO_TURN_OPTIONS = {
 local SCROLL_SPEED_OPTIONS = {
     { pps = 0,  text = "Выключить свиток (постранично)" },
     { pps = 12, text = "Свиток: Очень медленно (12 px/с)" },
-    { pps = 22, text = "Свиток: Медленно (22 px/с)" },
-    { pps = 35, text = "Свиток: Комфорт (35 px/с)" },
-    { pps = 52, text = "Свиток: Быстро (52 px/с)" },
-    { pps = 75, text = "Свиток: Очень быстро (75 px/с)" },
+    { pps = 18, text = "Свиток: Спокойно (18 px/с)" },
+    { pps = 28, text = "Свиток: Комфорт (28 px/с)" },
+    { pps = 42, text = "Свиток: Быстро (42 px/с)" },
+    { pps = 60, text = "Свиток: Очень быстро (60 px/с)" },
 }
 
 local XrealPlugin = InputContainer:extend{
@@ -747,36 +748,58 @@ function XrealPlugin:scheduleScroll()
     if self.scroll_task then
         UIManager:unschedule(self.scroll_task)
     end
-    local dt = 0.066 -- ~15 fps smooth teleprompter scroll
+    self.scroll_last_t = time.now()
+    local interval = 0.055 -- target ~18 fps, paced by real wall-clock dt
     self.scroll_task = function()
         if self.scroll_pps > 0 then
-            self:tickScroll(dt)
-            UIManager:scheduleIn(dt, self.scroll_task)
+            self:tickScroll()
+            UIManager:scheduleIn(interval, self.scroll_task)
         else
             self.scroll_task = nil
+            self.scroll_last_t = nil
         end
     end
-    UIManager:scheduleIn(dt, self.scroll_task)
+    UIManager:scheduleIn(interval, self.scroll_task)
 end
 
-function XrealPlugin:tickScroll(dt)
-    if self.scroll_pps <= 0 or self.scroll_paused then return end
-    if not self.ui or not self.ui.document or not self.ui.rolling then return end
-    if not self.ui.view or self.ui.view.view_mode ~= "scroll" then return end
+function XrealPlugin:tickScroll()
+    if self.scroll_pps <= 0 or self.scroll_paused then
+        self.scroll_last_t = nil
+        return
+    end
+    if not self.ui or not self.ui.document or not self.ui.rolling then
+        self.scroll_last_t = nil
+        return
+    end
+    if not self.ui.view or self.ui.view.view_mode ~= "scroll" then
+        self.scroll_last_t = nil
+        return
+    end
     -- Auto-pause while any menu or dialog is open on top of the book (allow brief timed toasts)
-    if self:hasBlockingOverlay() then return end
+    if self:hasBlockingOverlay() then
+        self.scroll_last_t = nil
+        return
+    end
 
-    -- Poll wear sensor once per second (~every 15 ticks)
+    -- Poll wear sensor once per second (~every 16 ticks)
     if self.wear_pause and Device.screen and Device.screen.isWorn then
-        self.scroll_wear_tick = (self.scroll_wear_tick + 1) % 15
+        self.scroll_wear_tick = (self.scroll_wear_tick + 1) % 16
         if self.scroll_wear_tick == 0 then
             local worn = Device.screen:isWorn()
             if worn == 0 or worn == 1 then
                 self.last_worn = worn
             end
         end
-        if self.last_worn == 0 then return end
+        if self.last_worn == 0 then
+            self.scroll_last_t = nil
+            return
+        end
     end
+
+    local now = time.now()
+    local dt = self.scroll_last_t and time.to_s(time.since(self.scroll_last_t)) or 0.055
+    self.scroll_last_t = now
+    if dt < 0.01 then dt = 0.01 elseif dt > 0.25 then dt = 0.25 end
 
     self.scroll_frac = self.scroll_frac + self.scroll_pps * dt
     local step = math.floor(self.scroll_frac)

@@ -398,6 +398,18 @@ int xreal_fb_open(int *out_w, int *out_h, int *out_stride, int *out_bpp) {
                 g_fb.cached_pixels[i] = (uint32_t *)cached;
             }
         }
+        /* Pre-clear full 1920x1080 buffer once so pure-black OLED borders never need per-frame memset */
+        uint32_t *init_dst = g_fb.cached_pixels[i] ? g_fb.cached_pixels[i] : frame->pixels;
+        if (g_fb.rgb565) {
+            memset(init_dst, 0, g_fb.frame_bytes);
+        } else {
+            size_t total_px = (size_t)g_fb.width * (size_t)g_fb.height;
+            for (size_t p = 0; p < total_px; p++) init_dst[p] = 0xff000000u;
+        }
+        if (g_fb.cached_pixels[i]) {
+            if (g_fb.flush_cache) g_fb.flush_cache(frame->phys_addr, g_fb.cached_pixels[i], g_fb.frame_bytes);
+            else if (g_fb.flush_cache_pa) g_fb.flush_cache_pa(frame->phys_addr, g_fb.frame_bytes);
+        }
     }
 
     for (int eye = 0; eye < 2; eye++) {
@@ -465,23 +477,27 @@ int xreal_fb_present(void) {
     uint32_t *dst32 = g_fb.cached_pixels[idx] ? g_fb.cached_pixels[idx] : frame->pixels;
     const uint16_t *src = (const uint16_t *)g_fb.shadow;
     const uint16_t *lut = g_fb.lut;
-    size_t n = (size_t)g_fb.width * (size_t)g_fb.height;
 
     const int vw = g_fb.view_w, vh = g_fb.view_h;
     const int vx = g_fb.view_x, vy = g_fb.view_y;
 
     if (g_fb.rgb565) {
         uint16_t *dst16 = (uint16_t *)dst32;
-        memset(dst16, 0, g_fb.frame_bytes);
+        uint16_t prev_s = 0xffffu;
+        uint16_t prev_d = lut[0xffffu];
         for (int y = 0; y < vh; y++) {
             const uint16_t *srow = src + (size_t)y * vw;
             uint16_t *drow = dst16 + (size_t)(y + vy) * OSD_WIDTH + vx;
             for (int x = 0; x < vw; x++) {
-                drow[x] = lut[srow[x]];
+                uint16_t s = srow[x];
+                if (s != prev_s) {
+                    prev_s = s;
+                    prev_d = lut[s];
+                }
+                drow[x] = prev_d;
             }
         }
     } else {
-        for (size_t i = 0; i < n; i++) dst32[i] = 0xff000000u;
         for (int y = 0; y < vh; y++) {
             const uint16_t *srow = src + (size_t)y * vw;
             uint32_t *drow = dst32 + (size_t)(y + vy) * OSD_WIDTH + vx;
