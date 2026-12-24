@@ -30,8 +30,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             autoconf automake bison build-essential ccache chrpath cmake curl \
-            file flex gettext gperf libtool libtool-bin meson nasm ninja-build \
-            patchelf pkg-config python3 python3-pip rsync unzip wget yasm zip
+            file flex gawk gettext gperf jq libtool libtool-bin lzip meson nasm \
+            ninja-build patch patchelf pkg-config python3 python3-pip rsync \
+            unzip wget xxd yasm zip
 
       - name: Setup Linaro GCC 7.5 (aarch64-linux-gnu / glibc 2.25)
         run: |
@@ -44,19 +45,39 @@ jobs:
           sudo tar -xJf "/tmp/${TC_NAME}.tar.xz" -C /opt/linaro
           rm -f "/tmp/${TC_NAME}.tar.xz"
 
+          # GCC 7.5 ships <experimental/filesystem> + libstdc++fs.a instead of <filesystem>.
+          # Provide a thin <filesystem> alias header for deps like Tesseract 5.5.6.
+          cat <<'EOF' | sudo tee "/opt/linaro/${TC_NAME}/aarch64-linux-gnu/include/c++/7.5.0/filesystem" >/dev/null
+          #pragma once
+          #include <experimental/filesystem>
+          namespace std {
+          namespace filesystem = experimental::filesystem;
+          }
+          EOF
+
           # GCC 7.5 does not support -ffile-prefix-map (added in GCC 8); rewrite to -fdebug-prefix-map.
+          # For g++, also append -lstdc++fs when linking so std::filesystem resolves statically.
           sudo mkdir -p /opt/xreal-tc/bin
           for tool in gcc g++ cpp; do
+            extra_link=""
+            if [ "$tool" = "g++" ]; then
+              extra_link='if [[ $is_compile -eq 0 && $has_input -eq 1 ]]; then args+=("-lstdc++fs"); fi'
+            fi
             printf '%s\n' \
               '#!/usr/bin/env bash' \
               'args=()' \
+              'is_compile=0' \
+              'has_input=0' \
               'for a in "$@"; do' \
               '  if [[ "$a" == -ffile-prefix-map=* ]]; then' \
               '    args+=("-fdebug-prefix-map=${a#-ffile-prefix-map=}")' \
               '  else' \
               '    args+=("$a")' \
               '  fi' \
+              '  case "$a" in -c|-E|-S|-M|-MM|--version|-v|-dump*) is_compile=1 ;; esac' \
+              '  case "$a" in *.o|*.a|*.so|*.c|*.cc|*.cpp|*.cxx|*.S) has_input=1 ;; esac' \
               'done' \
+              "$extra_link" \
               "exec /opt/linaro/${TC_NAME}/bin/aarch64-linux-gnu-${tool} \"\${args[@]}\"" \
               | sudo tee "/opt/xreal-tc/bin/aarch64-linux-gnu-${tool}" >/dev/null
             sudo chmod +x "/opt/xreal-tc/bin/aarch64-linux-gnu-${tool}"
