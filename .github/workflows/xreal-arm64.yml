@@ -95,6 +95,14 @@ jobs:
           echo "/opt/xreal-tc/bin" >> "$GITHUB_PATH"
           "/opt/xreal-tc/bin/aarch64-linux-gnu-gcc" --version | head -n 2
 
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: xreal-koreader-ccache-${{ hashFiles('base/Makefile.defs') }}
+          restore-keys: |
+            xreal-koreader-ccache-
+
       - name: Build KOReader (aarch64 / glibc 2.25)
         env:
           TARGET: remarkable-aarch64
@@ -102,6 +110,7 @@ jobs:
           PARALLEL_JOBS: 4
         run: |
           sed -i 's/-ffile-prefix-map=/-fdebug-prefix-map=/g' base/Makefile.defs
+          sed -i 's/-DENABLE_ASM=\${WANT_SIMD}/-DENABLE_ASM=OFF/' base/thirdparty/libressl/CMakeLists.txt
           make TARGET=remarkable-aarch64 CHOST=aarch64-linux-gnu PARALLEL_JOBS=4 update-prepare
 
       - name: Build XREAL One Pro OSD framebuffer bridge (libxreal_ko_fb.so)
