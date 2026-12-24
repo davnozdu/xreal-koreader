@@ -93,6 +93,8 @@ struct xreal_pose_shm {
     volatile uint32_t tap_side; /* 'R' or 'L' */
     volatile float tap_peak;
     volatile float tap_hx;
+    volatile uint32_t hit_seq;  /* instant per-tap pulse */
+    volatile uint32_t hit_side; /* 'R' or 'L' */
 };
 
 _Static_assert(offsetof(struct display_frame, plane_stride) == 0x5c, "display stride ABI");
@@ -130,7 +132,7 @@ static struct {
     struct xreal_pose_shm *shm;
     int opened;
     int tap_inited;
-    uint32_t last_tap_seq;
+    uint32_t last_hit_seq;
     int tap_enabled;
     int head_enabled;
     float head_rate_thresh;  /* deg/s */
@@ -506,7 +508,7 @@ int xreal_pose_poll(void) {
     }
     if (!g_pose.shm) return GESTURE_NONE;
 
-    uint32_t s1, s2, valid, tseq, tcnt, tside;
+    uint32_t s1, s2, valid, hseq, hside;
     float qx, qy, qz, qw;
     int tries = 0;
     do {
@@ -517,26 +519,23 @@ int xreal_pose_poll(void) {
         qy = g_pose.shm->q[1];
         qz = g_pose.shm->q[2];
         qw = g_pose.shm->q[3];
-        tseq = g_pose.shm->tap_seq;
-        tcnt = g_pose.shm->tap_count;
-        tside = g_pose.shm->tap_side;
+        hseq = g_pose.shm->hit_seq;
+        hside = g_pose.shm->hit_side;
         __sync_synchronize();
         s2 = g_pose.shm->seq;
     } while ((s1 != s2 || (s1 & 1u)) && ++tries < 8);
 
     if (tries >= 8) return GESTURE_NONE;
 
-    /* 1. Temple double/triple tap from phost 1 kHz accelerometer detector */
+    /* 1. Instant per-tap pulse from phost 800 Hz accelerometer (zero lag, supports rapid taps) */
     if (!g_pose.tap_inited) {
-        g_pose.last_tap_seq = tseq;
+        g_pose.last_hit_seq = hseq;
         g_pose.tap_inited = 1;
-    } else if (tseq != g_pose.last_tap_seq) {
-        g_pose.last_tap_seq = tseq;
+    } else if (hseq != g_pose.last_hit_seq) {
+        g_pose.last_hit_seq = hseq;
         if (g_pose.tap_enabled) {
-            if (tcnt == 1 && tside == 'R') return GESTURE_TAP_NEXT;
-            if (tcnt == 1 && tside == 'L') return GESTURE_TAP_PREV;
-            if (tcnt >= 2 && tside == 'R') return GESTURE_TAP_FILTER;
-            if (tcnt >= 2 && tside == 'L') return GESTURE_TAP_TOGGLE_HEAD;
+            if (hside == 'R') return GESTURE_TAP_NEXT;
+            if (hside == 'L') return GESTURE_TAP_PREV;
         }
     }
 

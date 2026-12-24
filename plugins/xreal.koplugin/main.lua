@@ -79,19 +79,19 @@ function XrealPlugin:init()
         local plugin = self
         local orig_handle = self.ui.handleEvent
         self.ui.handleEvent = function(ui, event)
-            if event and event.handler == "onKeyPress" and event.args and event.args[1] then
+            if event and (event.handler == "onKeyPress" or event.handler == "onKeyRepeat") and event.args and event.args[1] then
                 local k = event.args[1].key
                 if ui.document then
                     if k == "Up" then
                         return orig_handle(ui, Event:new("GotoViewRel", 1))
                     elseif k == "Down" then
                         return orig_handle(ui, Event:new("GotoViewRel", -1))
-                    elseif k == "Press" or k == "Back" then
+                    elseif event.handler == "onKeyPress" and (k == "Press" or k == "Back") then
                         plugin:showXrealMenu()
                         return true
                     end
                 else
-                    if k == "Back" then
+                    if event.handler == "onKeyPress" and k == "Back" then
                         plugin:showXrealMenu()
                         return true
                     end
@@ -327,7 +327,7 @@ function XrealPlugin:showXrealMenu()
     end
 
     table.insert(items, {
-        text = "Стук по дужкам (1× лист, 2× фильтр): " .. (self.tap_enabled and "ВКЛ" or "ВЫКЛ"),
+        text = "Мгновенный стук по дужкам (R вперёд / L назад): " .. (self.tap_enabled and "ВКЛ" or "ВЫКЛ"),
         callback = function()
             self.tap_enabled = not self.tap_enabled
             self:persistSetting("xreal_tap_enabled", self.tap_enabled)
