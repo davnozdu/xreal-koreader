@@ -52,7 +52,7 @@ function Xreal:init()
         local f = io.open(path, "rb")
         if f then
             f:close()
-            local ok, err = pcall(self.input.open, path)
+            local ok, err = pcall(self.input.open, self.input, path)
             if ok then
                 logger.info("Xreal: opened input", path)
             else
