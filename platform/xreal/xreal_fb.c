@@ -145,8 +145,8 @@ static struct {
 } g_pose = {
     .tap_enabled = 1,
     .head_enabled = 1,
-    .head_rate_thresh = 65.0f,
-    .head_angle_thresh = 11.0f,
+    .head_rate_thresh = 26.0f,
+    .head_angle_thresh = 4.2f,
 };
 
 static uint64_t now_ms(void) {
@@ -466,16 +466,16 @@ void xreal_fb_close(void) {
 void xreal_pose_config(int tap_enabled, int head_enabled, int head_sensitivity) {
     g_pose.tap_enabled = tap_enabled ? 1 : 0;
     g_pose.head_enabled = head_enabled ? 1 : 0;
-    /* sensitivity: 0 = low, 1 = medium (default), 2 = high */
+    /* sensitivity: 0 = low, 1 = medium (default, gentle nod), 2 = high (subtle flick) */
     if (head_sensitivity <= 0) {
-        g_pose.head_rate_thresh = 85.0f;
-        g_pose.head_angle_thresh = 14.0f;
+        g_pose.head_rate_thresh = 42.0f;
+        g_pose.head_angle_thresh = 7.0f;
     } else if (head_sensitivity >= 2) {
-        g_pose.head_rate_thresh = 48.0f;
-        g_pose.head_angle_thresh = 8.5f;
+        g_pose.head_rate_thresh = 16.0f;
+        g_pose.head_angle_thresh = 2.8f;
     } else {
-        g_pose.head_rate_thresh = 65.0f;
-        g_pose.head_angle_thresh = 11.0f;
+        g_pose.head_rate_thresh = 26.0f;
+        g_pose.head_angle_thresh = 4.2f;
     }
 }
 
@@ -535,8 +535,8 @@ int xreal_pose_poll(void) {
         if (g_pose.tap_enabled) {
             if (tcnt == 2 && tside == 'R') return GESTURE_TAP_NEXT;
             if (tcnt == 2 && tside == 'L') return GESTURE_TAP_PREV;
-            if (tcnt == 3 && tside == 'R') return GESTURE_TAP_FILTER;
-            if (tcnt == 3 && tside == 'L') return GESTURE_TAP_TOGGLE_HEAD;
+            if (tcnt >= 3 && tside == 'R') return GESTURE_TAP_FILTER;
+            if (tcnt >= 3 && tside == 'L') return GESTURE_TAP_TOGGLE_HEAD;
         }
     }
 
@@ -580,14 +580,14 @@ int xreal_pose_poll(void) {
         }
 
         if (g_pose.accum_yaw >= (double)g_pose.head_angle_thresh &&
-            (t - g_pose.accum_start_ms) <= 380) {
+            (t - g_pose.accum_start_ms) <= 420) {
             int fired = g_pose.accum_dir;
             g_pose.accum_dir = 0;
             g_pose.accum_yaw = 0.0;
-            g_pose.cooldown_until_ms = t + 950;
+            g_pose.cooldown_until_ms = t + 650;
             return (fired > 0) ? GESTURE_HEAD_NEXT : GESTURE_HEAD_PREV;
         }
-    } else if (g_pose.accum_dir != 0 && (t - g_pose.accum_start_ms) > 380) {
+    } else if (g_pose.accum_dir != 0 && (t - g_pose.accum_start_ms) > 420) {
         g_pose.accum_dir = 0;
         g_pose.accum_yaw = 0.0;
     }
