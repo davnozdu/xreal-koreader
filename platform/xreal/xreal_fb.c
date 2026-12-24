@@ -1,20 +1,32 @@
 /*
- * xreal_fb.c - Minimal OSD framebuffer bridge for KOReader on XREAL One Pro.
+ * xreal_fb.c - OSD framebuffer bridge + OLED eye-comfort LUT filters +
+ *              hands-free gesture detector (temple double-tap & head-flick)
+ *              for KOReader on XREAL One Pro.
  *
- * Uses the Kuiper-9411 libdisplayservice.so ABI (1920x1080 RGB565), which works
- * both with stock OSD and under LD_PRELOAD=/usrdata/opt/lib/libxrealcomp.so
+ * Display path: Kuiper-9411 libdisplayservice.so ABI (1920x1080 RGB565),
+ * compatible with both stock OSD and LD_PRELOAD=/usrdata/opt/lib/libxrealcomp.so
  * (Pilot-free dpgdc compositor with 120 Hz 3DoF head tracking).
  *
- * KOReader draws incrementally into a persistent RGB565 shadow buffer in RAM;
- * xreal_fb_present() copies it into the current OSD frame buffer and submits it.
+ * Gesture path: reads /dev/shm/xreal_pose (populated at 1 kHz by phost)
+ * lock-free via seqlock, detecting:
+ *   - 2x right temple tap -> NEXT PAGE
+ *   - 2x left temple tap  -> PREV PAGE
+ *   - 3x right temple tap -> NEXT COLOR FILTER
+ *   - 3x left temple tap  -> TOGGLE HEAD-FLICK
+ *   - Crisp head flick right/left (yaw velocity pulse) -> NEXT / PREV PAGE
  */
 
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
 
 enum {
     OSD_WIDTH = 1920,
@@ -22,6 +34,26 @@ enum {
     OSD_FORMAT_ARGB = 11,
     OSD_FORMAT_RGB565 = 2,
     OSD_MAX_BUFFERS = 3,
+};
+
+/* Eye-comfort filter modes */
+enum {
+    FILTER_OLED_NIGHT = 0, /* Inverted: soft warm cream text on pure black */
+    FILTER_AMBER_NIGHT = 1,/* Inverted: soft amber text on pure black (low blue) */
+    FILTER_DAY_PAPER = 2,  /* Soft warm paper background, muted dark ink */
+    FILTER_COMICS = 3,     /* Natural colors at 85% peak brightness for OLED */
+    FILTER_COUNT = 4,
+};
+
+/* Gesture return codes from xreal_pose_poll() */
+enum {
+    GESTURE_NONE = 0,
+    GESTURE_TAP_NEXT = 1,       /* 2x right temple tap */
+    GESTURE_TAP_PREV = 2,       /* 2x left temple tap */
+    GESTURE_TAP_FILTER = 3,     /* 3x right temple tap */
+    GESTURE_TAP_TOGGLE_HEAD = 4,/* 3x left temple tap */
+    GESTURE_HEAD_NEXT = 5,      /* head flick right */
+    GESTURE_HEAD_PREV = 6,      /* head flick left */
 };
 
 struct display_frame {
@@ -41,6 +73,22 @@ struct display_pool_config {
     char memory_zone[24];
 };
 
+/* Matches phost/xreal_pose.h layout */
+struct xreal_pose_shm {
+    volatile uint32_t seq;
+    volatile uint32_t valid;
+    volatile uint64_t t_ns;
+    volatile uint64_t mono_ns;
+    volatile float q[4]; /* x, y, z, w */
+    volatile float pos[3];
+    volatile uint64_t packets;
+    volatile uint32_t tap_seq;
+    volatile uint32_t tap_count;
+    volatile uint32_t tap_side; /* 'R' or 'L' */
+    volatile float tap_peak;
+    volatile float tap_hx;
+};
+
 _Static_assert(offsetof(struct display_frame, plane_stride) == 0x5c, "display stride ABI");
 _Static_assert(offsetof(struct display_frame, phys_addr) == 0xf0, "display phys ABI");
 _Static_assert(offsetof(struct display_frame, pixels) == 0x120, "display buffer ABI");
@@ -53,6 +101,8 @@ static struct {
     struct display_frame frames[OSD_MAX_BUFFERS];
     uint32_t *cached_pixels[OSD_MAX_BUFFERS];
     uint8_t *shadow;
+    uint16_t lut[65536];
+    int filter_mode;
     int width, height;
     int rgb565;
     uint32_t stride_bytes;
@@ -69,6 +119,93 @@ static struct {
     int (*flush_cache)(uint64_t, void *, uint32_t);
     int (*flush_cache_pa)(uint64_t, uint32_t);
 } g_fb;
+
+static struct {
+    struct xreal_pose_shm *shm;
+    int opened;
+    int tap_inited;
+    uint32_t last_tap_seq;
+    int tap_enabled;
+    int head_enabled;
+    float head_rate_thresh;  /* deg/s */
+    float head_angle_thresh; /* deg */
+    int have_yaw;
+    double prev_yaw;
+    uint64_t prev_ms;
+    double accum_yaw;
+    int accum_dir; /* +1 or -1 */
+    uint64_t accum_start_ms;
+    uint64_t cooldown_until_ms;
+} g_pose = {
+    .tap_enabled = 1,
+    .head_enabled = 1,
+    .head_rate_thresh = 65.0f,
+    .head_angle_thresh = 11.0f,
+};
+
+static uint64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)(ts.tv_nsec / 1000000ull);
+}
+
+static inline uint16_t pack_rgb565(int r, int g, int b) {
+    if (r < 0) r = 0; else if (r > 255) r = 255;
+    if (g < 0) g = 0; else if (g > 255) g = 255;
+    if (b < 0) b = 0; else if (b > 255) b = 255;
+    return (uint16_t)(((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3));
+}
+
+static void build_lut(int mode) {
+    if (mode < 0 || mode >= FILTER_COUNT) mode = FILTER_OLED_NIGHT;
+    g_fb.filter_mode = mode;
+
+    for (uint32_t p = 0; p < 65536u; p++) {
+        int r = (int)(((p >> 11) & 0x1fu) * 255u / 31u);
+        int g = (int)(((p >> 5) & 0x3fu) * 255u / 63u);
+        int b = (int)((p & 0x1fu) * 255u / 31u);
+        int nr = r, ng = g, nb = b;
+
+        switch (mode) {
+        case FILTER_OLED_NIGHT: {
+            /* Invert & attenuate to warm soft cream on pure black (no halation). */
+            int ir = 255 - r;
+            int ig = 255 - g;
+            int ib = 255 - b;
+            /* Pure white background (255,255,255) becomes pure black (0,0,0). */
+            nr = (ir * 198) / 255;
+            ng = (ig * 190) / 255;
+            nb = (ib * 174) / 255;
+            break;
+        }
+        case FILTER_AMBER_NIGHT: {
+            /* Warm amber on pure black for late-night reading (minimal blue light). */
+            int luma = (77 * r + 150 * g + 29 * b) >> 8;
+            int inv = 255 - luma;
+            nr = (inv * 214) / 255;
+            ng = (inv * 158) / 255;
+            nb = (inv * 92) / 255;
+            break;
+        }
+        case FILTER_DAY_PAPER: {
+            /* Soft warm paper (no harsh 100% white glare on OLED). */
+            nr = 24 + (r * 190) / 255;
+            ng = 22 + (g * 178) / 255;
+            nb = 18 + (b * 152) / 255;
+            break;
+        }
+        case FILTER_COMICS:
+        default: {
+            /* Natural colors, gently capped at ~85% to reduce OLED eye strain. */
+            nr = (r * 218) / 255;
+            ng = (g * 218) / 255;
+            nb = (b * 218) / 255;
+            break;
+        }
+        }
+        g_fb.lut[p] = pack_rgb565(nr, ng, nb);
+    }
+}
 
 static void xreal_fb_cleanup(void) {
     if (g_fb.shadow) {
@@ -89,6 +226,11 @@ static void xreal_fb_cleanup(void) {
     if (g_fb.pool >= 0 && g_fb.destroy_pool) {
         g_fb.destroy_pool(g_fb.pool);
     }
+    if (g_pose.shm) {
+        munmap(g_pose.shm, 4096);
+        g_pose.shm = NULL;
+        g_pose.opened = 0;
+    }
     memset(&g_fb, 0, sizeof(g_fb));
     g_fb.pool = -1;
 }
@@ -104,6 +246,7 @@ int xreal_fb_open(int *out_w, int *out_h, int *out_stride, int *out_bpp) {
 
     memset(&g_fb, 0, sizeof(g_fb));
     g_fb.pool = -1;
+    build_lut(FILTER_OLED_NIGHT);
 
     void *lib = dlopen("/lib/libdisplayservice.so", RTLD_NOW | RTLD_GLOBAL);
     if (!lib) {
@@ -139,7 +282,7 @@ int xreal_fb_open(int *out_w, int *out_h, int *out_stride, int *out_bpp) {
     g_fb.rgb565 = can_vo_scale ? 1 : 0;
     uint32_t format = g_fb.rgb565 ? OSD_FORMAT_RGB565 : OSD_FORMAT_ARGB;
     uint32_t bpp = g_fb.rgb565 ? 2u : 4u;
-    g_fb.stride_bytes = (uint32_t)g_fb.width * 2u; /* shadow is always RGB565 */
+    g_fb.stride_bytes = (uint32_t)g_fb.width * 2u;
     g_fb.frame_bytes = (uint32_t)g_fb.width * (uint32_t)g_fb.height * bpp;
     g_fb.num_buffers = g_fb.rgb565 ? OSD_MAX_BUFFERS : 2;
 
@@ -251,24 +394,35 @@ void *xreal_fb_data(void) {
     return g_fb.shadow;
 }
 
+void xreal_fb_set_filter(int mode) {
+    build_lut(mode);
+}
+
+int xreal_fb_get_filter(void) {
+    return g_fb.filter_mode;
+}
+
 int xreal_fb_present(void) {
     if (!g_fb.opened || !g_fb.shadow) return -1;
     int idx = g_fb.current;
     struct display_frame *frame = &g_fb.frames[idx];
-    uint32_t *dst = g_fb.cached_pixels[idx] ? g_fb.cached_pixels[idx] : frame->pixels;
+    uint32_t *dst32 = g_fb.cached_pixels[idx] ? g_fb.cached_pixels[idx] : frame->pixels;
+    const uint16_t *src = (const uint16_t *)g_fb.shadow;
+    const uint16_t *lut = g_fb.lut;
+    size_t n = (size_t)g_fb.width * (size_t)g_fb.height;
 
     if (g_fb.rgb565) {
-        memcpy(dst, g_fb.shadow, g_fb.frame_bytes);
-    } else {
-        /* Fallback RGB565 -> ARGB8888 conversion if VO scaler path unavailable. */
-        const uint16_t *src = (const uint16_t *)g_fb.shadow;
-        size_t n = (size_t)g_fb.width * (size_t)g_fb.height;
+        uint16_t *dst16 = (uint16_t *)dst32;
         for (size_t i = 0; i < n; i++) {
-            uint16_t p = src[i];
+            dst16[i] = lut[src[i]];
+        }
+    } else {
+        for (size_t i = 0; i < n; i++) {
+            uint16_t p = lut[src[i]];
             uint32_t r = ((p >> 11) & 0x1fu) * 255u / 31u;
             uint32_t g = ((p >> 5) & 0x3fu) * 255u / 63u;
             uint32_t b = (p & 0x1fu) * 255u / 31u;
-            dst[i] = 0xff000000u | (r << 16) | (g << 8) | b;
+            dst32[i] = 0xff000000u | (r << 16) | (g << 8) | b;
         }
     }
 
@@ -289,4 +443,138 @@ int xreal_fb_present(void) {
 void xreal_fb_close(void) {
     if (!g_fb.opened) return;
     xreal_fb_cleanup();
+}
+
+/* --- Hands-free gesture polling (/dev/shm/xreal_pose from phost) --- */
+
+void xreal_pose_config(int tap_enabled, int head_enabled, int head_sensitivity) {
+    g_pose.tap_enabled = tap_enabled ? 1 : 0;
+    g_pose.head_enabled = head_enabled ? 1 : 0;
+    /* sensitivity: 0 = low, 1 = medium (default), 2 = high */
+    if (head_sensitivity <= 0) {
+        g_pose.head_rate_thresh = 85.0f;
+        g_pose.head_angle_thresh = 14.0f;
+    } else if (head_sensitivity >= 2) {
+        g_pose.head_rate_thresh = 48.0f;
+        g_pose.head_angle_thresh = 8.5f;
+    } else {
+        g_pose.head_rate_thresh = 65.0f;
+        g_pose.head_angle_thresh = 11.0f;
+    }
+}
+
+static double quat_to_yaw_deg(float x, float y, float z, float w) {
+    /* Pilot head frame: X right, Y up, Z back -> yaw around Y axis. */
+    double siny = 2.0 * ((double)w * (double)y + (double)x * (double)z);
+    double cosy = 1.0 - 2.0 * ((double)y * (double)y + (double)z * (double)z);
+    return atan2(siny, cosy) * (180.0 / 3.14159265358979323846);
+}
+
+static double wrap_deg(double d) {
+    while (d > 180.0) d -= 360.0;
+    while (d < -180.0) d += 360.0;
+    return d;
+}
+
+int xreal_pose_poll(void) {
+    if (!g_pose.shm && !g_pose.opened) {
+        int fd = open("/dev/shm/xreal_pose", O_RDONLY);
+        if (fd >= 0) {
+            void *m = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
+            close(fd);
+            if (m != MAP_FAILED) {
+                g_pose.shm = (struct xreal_pose_shm *)m;
+            }
+        }
+        g_pose.opened = 1;
+    }
+    if (!g_pose.shm) return GESTURE_NONE;
+
+    uint32_t s1, s2, valid, tseq, tcnt, tside;
+    float qx, qy, qz, qw;
+    int tries = 0;
+    do {
+        s1 = g_pose.shm->seq;
+        __sync_synchronize();
+        valid = g_pose.shm->valid;
+        qx = g_pose.shm->q[0];
+        qy = g_pose.shm->q[1];
+        qz = g_pose.shm->q[2];
+        qw = g_pose.shm->q[3];
+        tseq = g_pose.shm->tap_seq;
+        tcnt = g_pose.shm->tap_count;
+        tside = g_pose.shm->tap_side;
+        __sync_synchronize();
+        s2 = g_pose.shm->seq;
+    } while ((s1 != s2 || (s1 & 1u)) && ++tries < 8);
+
+    if (tries >= 8) return GESTURE_NONE;
+
+    /* 1. Temple double/triple tap from phost 1 kHz accelerometer detector */
+    if (!g_pose.tap_inited) {
+        g_pose.last_tap_seq = tseq;
+        g_pose.tap_inited = 1;
+    } else if (tseq != g_pose.last_tap_seq) {
+        g_pose.last_tap_seq = tseq;
+        if (g_pose.tap_enabled) {
+            if (tcnt == 2 && tside == 'R') return GESTURE_TAP_NEXT;
+            if (tcnt == 2 && tside == 'L') return GESTURE_TAP_PREV;
+            if (tcnt == 3 && tside == 'R') return GESTURE_TAP_FILTER;
+            if (tcnt == 3 && tside == 'L') return GESTURE_TAP_TOGGLE_HEAD;
+        }
+    }
+
+    /* 2. Hands-free head-flick detector (crisp intentional yaw pulse) */
+    if (!g_pose.head_enabled || !valid) {
+        g_pose.have_yaw = 0;
+        return GESTURE_NONE;
+    }
+
+    uint64_t t = now_ms();
+    double yaw = quat_to_yaw_deg(qx, qy, qz, qw);
+    if (!g_pose.have_yaw) {
+        g_pose.prev_yaw = yaw;
+        g_pose.prev_ms = t;
+        g_pose.have_yaw = 1;
+        return GESTURE_NONE;
+    }
+
+    uint64_t dt_ms = (t > g_pose.prev_ms) ? (t - g_pose.prev_ms) : 0;
+    if (dt_ms < 15) return GESTURE_NONE;
+    double dyaw = wrap_deg(yaw - g_pose.prev_yaw);
+    g_pose.prev_yaw = yaw;
+    g_pose.prev_ms = t;
+
+    if (dt_ms > 250 || t < g_pose.cooldown_until_ms) {
+        g_pose.accum_dir = 0;
+        g_pose.accum_yaw = 0.0;
+        return GESTURE_NONE;
+    }
+
+    double rate = (dyaw * 1000.0) / (double)dt_ms; /* deg/s */
+    /* In Pilot frame (Y up): turning head right decreases yaw (negative rate). */
+    if (fabs(rate) >= (double)g_pose.head_rate_thresh) {
+        int dir = (rate < 0.0) ? +1 : -1; /* +1 = right (next), -1 = left (prev) */
+        if (g_pose.accum_dir != dir) {
+            g_pose.accum_dir = dir;
+            g_pose.accum_yaw = fabs(dyaw);
+            g_pose.accum_start_ms = t;
+        } else {
+            g_pose.accum_yaw += fabs(dyaw);
+        }
+
+        if (g_pose.accum_yaw >= (double)g_pose.head_angle_thresh &&
+            (t - g_pose.accum_start_ms) <= 380) {
+            int fired = g_pose.accum_dir;
+            g_pose.accum_dir = 0;
+            g_pose.accum_yaw = 0.0;
+            g_pose.cooldown_until_ms = t + 950;
+            return (fired > 0) ? GESTURE_HEAD_NEXT : GESTURE_HEAD_PREV;
+        }
+    } else if (g_pose.accum_dir != 0 && (t - g_pose.accum_start_ms) > 380) {
+        g_pose.accum_dir = 0;
+        g_pose.accum_yaw = 0.0;
+    }
+
+    return GESTURE_NONE;
 }

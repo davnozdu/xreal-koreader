@@ -6,6 +6,10 @@ int xreal_fb_open(int *out_w, int *out_h, int *out_stride, int *out_bpp);
 void *xreal_fb_data(void);
 int xreal_fb_present(void);
 void xreal_fb_close(void);
+void xreal_fb_set_filter(int mode);
+int xreal_fb_get_filter(void);
+void xreal_pose_config(int tap_enabled, int head_enabled, int head_sensitivity);
+int xreal_pose_poll(void);
 ]]
 
 local xreal_fb = ffi.load("libs/libxreal_ko_fb.so")
@@ -32,11 +36,32 @@ function framebuffer:init()
         error("xreal_fb_data returned NULL")
     end
 
+    -- Apply saved eye-comfort filter before first present
+    local saved_filter = G_reader_settings and G_reader_settings:readSetting("xreal_color_filter") or 0
+    xreal_fb.xreal_fb_set_filter(saved_filter)
+
     self.bb = BB.new(width, height, BB.TYPE_BBRGB16, data, pitch, width)
-    self.bb:fill(BB.COLOR_BLACK)
+    self.bb:fill(BB.COLOR_WHITE)
 
     framebuffer.parent.init(self)
     xreal_fb.xreal_fb_present()
+end
+
+function framebuffer:setColorFilter(mode)
+    xreal_fb.xreal_fb_set_filter(mode)
+    xreal_fb.xreal_fb_present()
+end
+
+function framebuffer:getColorFilter()
+    return tonumber(xreal_fb.xreal_fb_get_filter())
+end
+
+function framebuffer:configGestures(tap_enabled, head_enabled, head_sensitivity)
+    xreal_fb.xreal_pose_config(tap_enabled and 1 or 0, head_enabled and 1 or 0, head_sensitivity or 1)
+end
+
+function framebuffer:pollGesture()
+    return tonumber(xreal_fb.xreal_pose_poll())
 end
 
 function framebuffer:refreshFullImp(x, y, w, h)

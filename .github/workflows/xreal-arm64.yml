@@ -37,8 +37,9 @@ jobs:
         run: |
           set -euo pipefail
           TC_NAME="gcc-linaro-7.5.0-2019.12-x86_64_aarch64-linux-gnu"
-          TC_URL="https://releases.linaro.org/components/toolchain/binaries/7.5-2019.12/aarch64-linux-gnu/${TC_NAME}.tar.xz"
-          curl -fsSL "$TC_URL" -o "/tmp/${TC_NAME}.tar.xz"
+          TC_URL="https://huggingface.co/csukuangfj/sherpa-ncnn-toolchains/resolve/main/${TC_NAME}.tar.xz"
+          curl -fSL "$TC_URL" -o "/tmp/${TC_NAME}.tar.xz"
+          file "/tmp/${TC_NAME}.tar.xz" | grep -qi "XZ compressed"
           sudo mkdir -p /opt/linaro
           sudo tar -xJf "/tmp/${TC_NAME}.tar.xz" -C /opt/linaro
           rm -f "/tmp/${TC_NAME}.tar.xz"
@@ -46,18 +47,18 @@ jobs:
           # GCC 7.5 does not support -ffile-prefix-map (added in GCC 8); rewrite to -fdebug-prefix-map.
           sudo mkdir -p /opt/xreal-tc/bin
           for tool in gcc g++ cpp; do
-            cat <<EOF | sudo tee "/opt/xreal-tc/bin/aarch64-linux-gnu-${tool}" >/dev/null
-          #!/usr/bin/env bash
-          args=()
-          for a in "\$@"; do
-            if [[ "\$a" == -ffile-prefix-map=* ]]; then
-              args+=("-fdebug-prefix-map=\${a#-ffile-prefix-map=}")
-            else
-              args+=("\$a")
-            fi
-          done
-          exec "/opt/linaro/${TC_NAME}/bin/aarch64-linux-gnu-${tool}" "\${args[@]}"
-          EOF
+            printf '%s\n' \
+              '#!/usr/bin/env bash' \
+              'args=()' \
+              'for a in "$@"; do' \
+              '  if [[ "$a" == -ffile-prefix-map=* ]]; then' \
+              '    args+=("-fdebug-prefix-map=${a#-ffile-prefix-map=}")' \
+              '  else' \
+              '    args+=("$a")' \
+              '  fi' \
+              'done' \
+              "exec /opt/linaro/${TC_NAME}/bin/aarch64-linux-gnu-${tool} \"\${args[@]}\"" \
+              | sudo tee "/opt/xreal-tc/bin/aarch64-linux-gnu-${tool}" >/dev/null
             sudo chmod +x "/opt/xreal-tc/bin/aarch64-linux-gnu-${tool}"
           done
 
@@ -82,7 +83,7 @@ jobs:
 
           aarch64-linux-gnu-gcc -O2 -fPIC -shared -Wall -Wextra \
             -o "${KO_DIR}/libs/libxreal_ko_fb.so" \
-            platform/xreal/xreal_fb.c -ldl
+            platform/xreal/xreal_fb.c -ldl -lm
           aarch64-linux-gnu-strip --strip-unneeded "${KO_DIR}/libs/libxreal_ko_fb.so"
 
       - name: Assemble XREAL One Pro package & verify ABI
@@ -102,6 +103,7 @@ jobs:
           install -m 755 platform/xreal/koreader.sh "$PKG_DIR/koreader.sh"
           install -m 755 platform/xreal/install.sh "$PKG_DIR/install.sh"
           install -m 644 platform/xreal/app.conf "$PKG_DIR/app.conf"
+          install -m 644 platform/xreal/defaults.persistent.lua "$PKG_DIR/defaults.persistent.lua"
 
           # Verify architecture and glibc <= 2.25 compatibility
           file "$PKG_DIR/luajit" "$PKG_DIR/libs/libxreal_ko_fb.so"
