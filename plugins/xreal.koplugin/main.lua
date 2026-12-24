@@ -1,5 +1,7 @@
 --[[--
 XREAL One Pro plugin for KOReader:
+  - Dedicated 4-button vertical menu (Up/Down = +/-, Select = X, Back = ALT)
+    so every setting, book browser, and exit works cleanly without a touchscreen.
   - Eye-comfort OLED color filters (Night OLED, Warm Amber, Day Paper, Comics)
   - Hands-free page turning via phost (/dev/shm/xreal_pose):
       * 2x right temple tap -> Next page
@@ -7,16 +9,15 @@ XREAL One Pro plugin for KOReader:
       * 3x right temple tap -> Cycle eye-comfort color filter
       * 3x left temple tap  -> Toggle head-flick page turning
       * Crisp head flick right / left -> Next / Previous page
-  - Smart temple button navigation while reading:
-      * "+" (Up)   -> Previous page
-      * "-" (Down) -> Next page
-      * "X" (Press) / "ALT" (Back) -> Open top menu
-  - Quick lens-centered margin presets for AR optics
+  - Smart temple button navigation:
+      * While reading: "+" Prev page, "-" Next page, "X" or "ALT" -> XREAL Menu
+      * In file browser: "+"/"-" move, "X" open book/folder, "ALT" -> XREAL Menu
 --]]
 
 local Device = require("device")
 local Event = require("ui/event")
 local InfoMessage = require("ui/widget/infomessage")
+local Menu = require("ui/widget/menu")
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 
@@ -32,11 +33,14 @@ local FILTER_NAMES = {
 }
 
 local MARGIN_PRESETS = {
-    { text = "Центр — узкий (поля 320 px, минимум движения глаз)", h = 320, v = 100 },
-    { text = "Центр — комфорт (поля 260 px, по умолчанию)",       h = 260, v = 90  },
-    { text = "Широкий (поля 160 px)",                             h = 160, v = 60  },
-    { text = "Для комиксов / PDF (поля 40 px)",                   h = 40,  v = 20  },
+    { text = "Центр — узкий (поля 320×100 px)",      h = 320, v = 100 },
+    { text = "Центр — комфорт (поля 260×90 px)",     h = 260, v = 90  },
+    { text = "Широкий (поля 160×60 px)",             h = 160, v = 60  },
+    { text = "Для комиксов / PDF (поля 40×20 px)",   h = 40,  v = 20  },
 }
+
+local FONT_SIZES = { 20, 24, 28, 32, 36, 42 }
+local LINE_SPACINGS = { 115, 125, 135, 150 }
 
 local XrealPlugin = WidgetContainer:extend{
     name = "xreal",
@@ -48,28 +52,70 @@ function XrealPlugin:init()
 
     -- Restore saved settings
     self.filter_mode = G_reader_settings:readSetting("xreal_color_filter") or 0
-    self.tap_enabled = G_reader_settings:isTrue("xreal_tap_enabled")
     if G_reader_settings:hasNot("xreal_tap_enabled") then
-        self.tap_enabled = true
         G_reader_settings:makeTrue("xreal_tap_enabled")
     end
-    self.head_enabled = G_reader_settings:isTrue("xreal_head_enabled")
+    self.tap_enabled = G_reader_settings:isTrue("xreal_tap_enabled")
+
     if G_reader_settings:hasNot("xreal_head_enabled") then
-        self.head_enabled = true
         G_reader_settings:makeTrue("xreal_head_enabled")
     end
+    self.head_enabled = G_reader_settings:isTrue("xreal_head_enabled")
     self.head_sens = G_reader_settings:readSetting("xreal_head_sens") or 1
 
     self:applyGestureConfig()
 
-    -- Bind volume buttons (+) / (-) to Prev / Next page while reading a document
+    -- Give this plugin its own key_events table
+    self.key_events = {}
     if self.ui.document then
+        -- Override default reader Up/Down/Press/Back so 4 temple buttons work cleanly
+        if self.ui.rolling and self.ui.rolling.key_events then
+            self.ui.rolling.key_events.MoveUp = nil
+            self.ui.rolling.key_events.MoveDown = nil
+        end
+        if self.ui.paging and self.ui.paging.key_events then
+            self.ui.paging.key_events.GotoNextPos = nil
+            self.ui.paging.key_events.GotoPrevPos = nil
+        end
+        if self.ui.config and self.ui.config.key_events then
+            self.ui.config.key_events.ShowConfigMenu = nil
+        end
+        if self.ui.link and self.ui.link.key_events then
+            self.ui.link.key_events.GotoSelectedPageLink = nil
+        end
+        if self.ui.back and self.ui.back.key_events then
+            self.ui.back.key_events.Back = nil
+        end
+
         self.key_events.XrealVolPrev = { { "Up" }, event = "GotoViewRel", args = -1 }
         self.key_events.XrealVolNext = { { "Down" }, event = "GotoViewRel", args = 1 }
-        self.key_events.XrealOpenMenu = { { "Press" }, event = "ShowMenu" }
+        self.key_events.XrealMenuPress = { { "Press" }, event = "XrealShowMenu" }
+        self.key_events.XrealMenuBack = { { "Back" }, event = "XrealShowMenu" }
+    else
+        -- In FileManager: Up/Down/Press navigate & open books, Back (ALT) opens XREAL Menu
+        self.key_events.XrealMenuBack = { { "Back" }, event = "XrealShowMenu" }
     end
 
+    -- Put our plugin first in UI dispatch order so our key bindings always win
+    table.insert(self.ui, 1, self)
+
     self:schedulePoll()
+
+    -- Show a short controls hint once per session when opening the first book
+    if self.ui.document and not _G._xreal_hint_shown then
+        _G._xreal_hint_shown = true
+        UIManager:scheduleIn(0.6, function()
+            UIManager:show(InfoMessage:new{
+                text = "Управление XREAL:\n− / + : листать страницы\nX или ALT : открыть меню\n2× стук по дужкам / кивок : без рук",
+                timeout = 3.5,
+            })
+        end)
+    end
+end
+
+function XrealPlugin:onXrealShowMenu()
+    self:showXrealMenu()
+    return true
 end
 
 function XrealPlugin:applyGestureConfig()
@@ -93,20 +139,226 @@ function XrealPlugin:setFilter(mode, show_toast)
     end
 end
 
+function XrealPlugin:applyFontSize(size)
+    G_reader_settings:saveSetting("copt_font_size", size)
+    if self.ui and self.ui.document then
+        self.ui:handleEvent(Event:new("SetFontSize", size))
+    end
+    UIManager:show(InfoMessage:new{
+        text = string.format("Размер шрифта: %d", size),
+        timeout = 1.2,
+    })
+end
+
+function XrealPlugin:applyLineSpacing(pct)
+    G_reader_settings:saveSetting("copt_line_spacing", pct)
+    if self.ui and self.ui.document then
+        self.ui:handleEvent(Event:new("SetLineSpace", pct))
+    end
+    UIManager:show(InfoMessage:new{
+        text = string.format("Межстрочный интервал: %d%%", pct),
+        timeout = 1.2,
+    })
+end
+
 function XrealPlugin:applyMarginPreset(h, v)
     G_reader_settings:saveSetting("copt_h_page_margins", { h, h })
     G_reader_settings:saveSetting("copt_t_page_margin", v)
     G_reader_settings:saveSetting("copt_b_page_margin", v)
-    if self.ui and self.ui.document and self.ui.configurable then
-        self.ui.configurable.h_page_margins = { h, h }
-        self.ui.configurable.t_page_margin = v
-        self.ui.configurable.b_page_margin = v
-        self.ui:handleEvent(Event:new("MarginUpdate", { h, v, h, v }))
+    if self.ui and self.ui.document then
+        self.ui:handleEvent(Event:new("SetPageMargins", { h, v, h, v }))
     end
     UIManager:show(InfoMessage:new{
         text = string.format("Поля обновлены: %d×%d px", h, v),
         timeout = 1.5,
     })
+end
+
+function XrealPlugin:openSubMenu(title, items)
+    local m
+    m = Menu:new{
+        title = title,
+        item_table = items,
+        is_borderless = false,
+        is_popout = true,
+        width = 1100,
+        height = 820,
+        single_line = true,
+        items_per_page = 10,
+        onMenuSelect = function(_, item)
+            if item and item.callback then
+                UIManager:close(m)
+                item.callback()
+            end
+        end,
+    }
+    UIManager:show(m)
+end
+
+function XrealPlugin:showXrealMenu()
+    local cur_font = G_reader_settings:readSetting("copt_font_size") or 28
+    local cur_ls = G_reader_settings:readSetting("copt_line_spacing") or 135
+    local sens_names = { [0] = "Низкая", [1] = "Средняя", [2] = "Высокая" }
+
+    local items = {}
+
+    if self.ui.document then
+        table.insert(items, {
+            text = "Книги и комиксы (/media_data/books)",
+            callback = function()
+                local FileManager = require("apps/filemanager/filemanager")
+                self.ui:onClose()
+                FileManager:showFiles("/media_data/books")
+            end,
+        })
+    else
+        table.insert(items, {
+            text = "На уровень выше (папка ..)",
+            callback = function()
+                if self.ui.file_chooser and self.ui.file_chooser.onFolderUp then
+                    self.ui.file_chooser:onFolderUp()
+                end
+            end,
+        })
+    end
+
+    table.insert(items, {
+        text = "Фильтр: " .. (FILTER_NAMES[self.filter_mode] or ""),
+        callback = function()
+            local sub = {}
+            for mode = 0, 3 do
+                local mark = (self.filter_mode == mode) and "[x] " or "[ ] "
+                table.insert(sub, {
+                    text = mark .. FILTER_NAMES[mode],
+                    callback = function() self:setFilter(mode, true) end,
+                })
+            end
+            self:openSubMenu("Цветовой фильтр для глаз", sub)
+        end,
+    })
+
+    if self.ui.document then
+        table.insert(items, {
+            text = string.format("Размер шрифта: %d", cur_font),
+            callback = function()
+                local sub = {
+                    { text = "Крупнее (+2)", callback = function() self:applyFontSize(cur_font + 2) end },
+                    { text = "Мельче (−2)",  callback = function() self:applyFontSize(math.max(14, cur_font - 2)) end },
+                }
+                for _, sz in ipairs(FONT_SIZES) do
+                    local mark = (cur_font == sz) and "[x] " or "[ ] "
+                    table.insert(sub, {
+                        text = mark .. tostring(sz),
+                        callback = function() self:applyFontSize(sz) end,
+                    })
+                end
+                self:openSubMenu("Размер шрифта", sub)
+            end,
+        })
+
+        table.insert(items, {
+            text = "Центровка / поля под линзы",
+            callback = function()
+                local sub = {}
+                for _, p in ipairs(MARGIN_PRESETS) do
+                    table.insert(sub, {
+                        text = p.text,
+                        callback = function() self:applyMarginPreset(p.h, p.v) end,
+                    })
+                end
+                self:openSubMenu("Центровка под линзы", sub)
+            end,
+        })
+
+        table.insert(items, {
+            text = string.format("Межстрочный интервал: %d%%", cur_ls),
+            callback = function()
+                local sub = {}
+                for _, pct in ipairs(LINE_SPACINGS) do
+                    local mark = (cur_ls == pct) and "[x] " or "[ ] "
+                    table.insert(sub, {
+                        text = mark .. tostring(pct) .. "%",
+                        callback = function() self:applyLineSpacing(pct) end,
+                    })
+                end
+                self:openSubMenu("Межстрочный интервал", sub)
+            end,
+        })
+
+        table.insert(items, {
+            text = "Оглавление книги",
+            callback = function()
+                self.ui:handleEvent(Event:new("ShowToc"))
+            end,
+        })
+    end
+
+    table.insert(items, {
+        text = "Двойной стук по дужкам: " .. (self.tap_enabled and "ВКЛ" or "ВЫКЛ"),
+        callback = function()
+            self.tap_enabled = not self.tap_enabled
+            G_reader_settings:saveSetting("xreal_tap_enabled", self.tap_enabled)
+            self:applyGestureConfig()
+            UIManager:show(InfoMessage:new{
+                text = self.tap_enabled and "Двойной стук: ВКЛ" or "Двойной стук: ВЫКЛ",
+                timeout = 1.3,
+            })
+        end,
+    })
+
+    table.insert(items, {
+        text = "Кивок головой (" .. (sens_names[self.head_sens] or "Средняя") .. "): " .. (self.head_enabled and "ВКЛ" or "ВЫКЛ"),
+        callback = function()
+            local sub = {
+                {
+                    text = self.head_enabled and "Выключить кивок головой" or "Включить кивок головой",
+                    callback = function()
+                        self.head_enabled = not self.head_enabled
+                        G_reader_settings:saveSetting("xreal_head_enabled", self.head_enabled)
+                        self:applyGestureConfig()
+                        UIManager:show(InfoMessage:new{
+                            text = self.head_enabled and "Кивок головой: ВКЛ" or "Кивок головой: ВЫКЛ",
+                            timeout = 1.3,
+                        })
+                    end,
+                },
+                {
+                    text = (self.head_sens == 0 and "[x] " or "[ ] ") .. "Чувствительность: Низкая",
+                    callback = function()
+                        self.head_sens = 0
+                        G_reader_settings:saveSetting("xreal_head_sens", 0)
+                        self:applyGestureConfig()
+                    end,
+                },
+                {
+                    text = (self.head_sens == 1 and "[x] " or "[ ] ") .. "Чувствительность: Средняя",
+                    callback = function()
+                        self.head_sens = 1
+                        G_reader_settings:saveSetting("xreal_head_sens", 1)
+                        self:applyGestureConfig()
+                    end,
+                },
+                {
+                    text = (self.head_sens == 2 and "[x] " or "[ ] ") .. "Чувствительность: Высокая",
+                    callback = function()
+                        self.head_sens = 2
+                        G_reader_settings:saveSetting("xreal_head_sens", 2)
+                        self:applyGestureConfig()
+                    end,
+                },
+            }
+            self:openSubMenu("Листание кивком головы", sub)
+        end,
+    })
+
+    table.insert(items, {
+        text = "Выйти в лаунчер",
+        callback = function()
+            UIManager:quit()
+        end,
+    })
+
+    self:openSubMenu("XREAL KOReader  (+/− выбор, X ок, ALT назад)", items)
 end
 
 function XrealPlugin:schedulePoll()
@@ -133,20 +385,16 @@ function XrealPlugin:pollGestures()
     if g == 0 then return end
 
     if g == 1 or g == 5 then
-        -- 2x right temple tap OR right head flick -> Next page
         if self.ui and self.ui.document then
             UIManager:sendEvent(Event:new("GotoViewRel", 1))
         end
     elseif g == 2 or g == 6 then
-        -- 2x left temple tap OR left head flick -> Previous page
         if self.ui and self.ui.document then
             UIManager:sendEvent(Event:new("GotoViewRel", -1))
         end
     elseif g == 3 then
-        -- 3x right temple tap -> Cycle color filter
         self:setFilter(self.filter_mode + 1, true)
     elseif g == 4 then
-        -- 3x left temple tap -> Toggle head-flick page turn
         self.head_enabled = not self.head_enabled
         G_reader_settings:saveSetting("xreal_head_enabled", self.head_enabled)
         self:applyGestureConfig()
@@ -158,86 +406,10 @@ function XrealPlugin:pollGestures()
 end
 
 function XrealPlugin:addToMainMenu(menu_items)
-    local filter_sub = {}
-    for mode = 0, 3 do
-        table.insert(filter_sub, {
-            text = FILTER_NAMES[mode],
-            checked_func = function() return self.filter_mode == mode end,
-            callback = function() self:setFilter(mode, true) end,
-        })
-    end
-
-    local margin_sub = {}
-    for _, p in ipairs(MARGIN_PRESETS) do
-        table.insert(margin_sub, {
-            text = p.text,
-            callback = function() self:applyMarginPreset(p.h, p.v) end,
-        })
-    end
-
     menu_items.xreal_glasses = {
         text = "XREAL One Pro (экран и жесты)",
         sorting_hint = "more_tools",
-        sub_item_table = {
-            {
-                text = "Цветовой фильтр для глаз",
-                sub_item_table = filter_sub,
-            },
-            {
-                text = "Центровка / поля под линзы",
-                sub_item_table = margin_sub,
-            },
-            {
-                text = "Двойной стук по дужкам (R вперёд / L назад)",
-                checked_func = function() return self.tap_enabled end,
-                callback = function()
-                    self.tap_enabled = not self.tap_enabled
-                    G_reader_settings:saveSetting("xreal_tap_enabled", self.tap_enabled)
-                    self:applyGestureConfig()
-                end,
-            },
-            {
-                text = "Листание кивком головы (вправо / влево)",
-                checked_func = function() return self.head_enabled end,
-                callback = function()
-                    self.head_enabled = not self.head_enabled
-                    G_reader_settings:saveSetting("xreal_head_enabled", self.head_enabled)
-                    self:applyGestureConfig()
-                end,
-            },
-            {
-                text = "Чувствительность кивка головы",
-                sub_item_table = {
-                    {
-                        text = "Низкая (меньше случайных срабатываний)",
-                        checked_func = function() return self.head_sens == 0 end,
-                        callback = function()
-                            self.head_sens = 0
-                            G_reader_settings:saveSetting("xreal_head_sens", 0)
-                            self:applyGestureConfig()
-                        end,
-                    },
-                    {
-                        text = "Средняя (по умолчанию)",
-                        checked_func = function() return self.head_sens == 1 end,
-                        callback = function()
-                            self.head_sens = 1
-                            G_reader_settings:saveSetting("xreal_head_sens", 1)
-                            self:applyGestureConfig()
-                        end,
-                    },
-                    {
-                        text = "Высокая (лёгкий кивок)",
-                        checked_func = function() return self.head_sens == 2 end,
-                        callback = function()
-                            self.head_sens = 2
-                            G_reader_settings:saveSetting("xreal_head_sens", 2)
-                            self:applyGestureConfig()
-                        end,
-                    },
-                },
-            },
-        },
+        callback = function() self:showXrealMenu() end,
     }
 end
 
