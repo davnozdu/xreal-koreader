@@ -327,13 +327,13 @@ function XrealPlugin:showXrealMenu()
     end
 
     table.insert(items, {
-        text = "Двойной стук по дужкам: " .. (self.tap_enabled and "ВКЛ" or "ВЫКЛ"),
+        text = "Стук по дужкам (1× лист, 2× фильтр): " .. (self.tap_enabled and "ВКЛ" or "ВЫКЛ"),
         callback = function()
             self.tap_enabled = not self.tap_enabled
             self:persistSetting("xreal_tap_enabled", self.tap_enabled)
             self:applyGestureConfig()
             UIManager:show(InfoMessage:new{
-                text = self.tap_enabled and "Двойной стук: ВКЛ" or "Двойной стук: ВЫКЛ",
+                text = self.tap_enabled and "Стук по дужкам: ВКЛ" or "Стук по дужкам: ВЫКЛ",
                 timeout = 1.3,
             })
         end,

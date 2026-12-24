@@ -533,10 +533,10 @@ int xreal_pose_poll(void) {
     } else if (tseq != g_pose.last_tap_seq) {
         g_pose.last_tap_seq = tseq;
         if (g_pose.tap_enabled) {
-            if (tcnt == 2 && tside == 'R') return GESTURE_TAP_NEXT;
-            if (tcnt == 2 && tside == 'L') return GESTURE_TAP_PREV;
-            if (tcnt >= 3 && tside == 'R') return GESTURE_TAP_FILTER;
-            if (tcnt >= 3 && tside == 'L') return GESTURE_TAP_TOGGLE_HEAD;
+            if (tcnt == 1 && tside == 'R') return GESTURE_TAP_NEXT;
+            if (tcnt == 1 && tside == 'L') return GESTURE_TAP_PREV;
+            if (tcnt >= 2 && tside == 'R') return GESTURE_TAP_FILTER;
+            if (tcnt >= 2 && tside == 'L') return GESTURE_TAP_TOGGLE_HEAD;
         }
     }
 
