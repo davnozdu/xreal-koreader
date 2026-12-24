@@ -41,12 +41,20 @@ local MARGIN_PRESETS = {
 local FONT_SIZES = { 12, 14, 16, 18, 20, 22, 24, 28, 32, 36 }
 local LINE_SPACINGS = { 115, 125, 135, 150 }
 local AUTO_TURN_OPTIONS = {
-    { sec = 0,  text = "Выключено" },
-    { sec = 15, text = "Каждые 15 сек (быстро)" },
-    { sec = 25, text = "Каждые 25 сек" },
-    { sec = 35, text = "Каждые 35 сек (комфорт)" },
-    { sec = 45, text = "Каждые 45 сек" },
-    { sec = 60, text = "Каждые 60 сек (медленно)" },
+    { sec = 0,  text = "Постранично: Выключено" },
+    { sec = 15, text = "Постранично: каждые 15 сек" },
+    { sec = 25, text = "Постранично: каждые 25 сек" },
+    { sec = 35, text = "Постранично: каждые 35 сек" },
+    { sec = 45, text = "Постранично: каждые 45 сек" },
+    { sec = 60, text = "Постранично: каждые 60 сек" },
+}
+local SCROLL_SPEED_OPTIONS = {
+    { pps = 0,  text = "Выключить свиток (постранично)" },
+    { pps = 12, text = "Свиток: Очень медленно (12 px/с)" },
+    { pps = 22, text = "Свиток: Медленно (22 px/с)" },
+    { pps = 35, text = "Свиток: Комфорт (35 px/с)" },
+    { pps = 52, text = "Свиток: Быстро (52 px/с)" },
+    { pps = 75, text = "Свиток: Очень быстро (75 px/с)" },
 }
 
 local XrealPlugin = InputContainer:extend{
@@ -71,6 +79,10 @@ function XrealPlugin:init()
     self.head_sens = G_reader_settings:readSetting("xreal_head_sens") or 1
 
     self.auto_turn_sec = G_reader_settings:readSetting("xreal_auto_turn_sec") or 0
+    self.scroll_pps = G_reader_settings:readSetting("xreal_scroll_pps") or 0
+    self.scroll_paused = false
+    self.scroll_frac = 0.0
+    self.scroll_wear_tick = 0
     if G_reader_settings:hasNot("xreal_wear_pause") then
         G_reader_settings:makeTrue("xreal_wear_pause")
     end
@@ -108,6 +120,24 @@ function XrealPlugin:init()
             if event and (event.handler == "onKeyPress" or event.handler == "onKeyRepeat") and event.args and event.args[1] then
                 local k = event.args[1].key
                 if ui.document then
+                    if plugin.scroll_pps > 0 and ui.rolling and ui.view and ui.view.view_mode == "scroll" then
+                        if k == "Up" then
+                            -- Scroll forward ~120 px
+                            ui.rolling:_gotoPos((ui.rolling.current_pos or 0) + 120)
+                            return true
+                        elseif k == "Down" then
+                            -- Rewind backward ~120 px
+                            ui.rolling:_gotoPos(math.max(0, (ui.rolling.current_pos or 0) - 120))
+                            return true
+                        elseif event.handler == "onKeyPress" and k == "Back" then
+                            -- ALT toggles scroll pause/resume cleanly!
+                            plugin:toggleScrollPause()
+                            return true
+                        elseif event.handler == "onKeyPress" and k == "Press" then
+                            plugin:showXrealMenu()
+                            return true
+                        end
+                    end
                     if k == "Up" then
                         plugin.auto_turn_elapsed = 0
                         return orig_handle(ui, Event:new("GotoViewRel", 1))
@@ -131,6 +161,14 @@ function XrealPlugin:init()
 
     self:schedulePoll()
     self:scheduleAutoTurn()
+    if self.scroll_pps > 0 and self.ui.document then
+        UIManager:scheduleIn(0.4, function()
+            if self.ui and self.ui.view and self.ui.view.view_mode ~= "scroll" then
+                self.ui:handleEvent(Event:new("SetViewMode", "scroll"))
+            end
+            self:scheduleScroll()
+        end)
+    end
 
     local th = os.getenv("XREAL_TEST_HOOK")
     if th and not _G._xreal_test_started then
@@ -247,11 +285,58 @@ end
 function XrealPlugin:setAutoTurn(sec)
     self.auto_turn_sec = sec
     self.auto_turn_elapsed = 0
+    if sec > 0 and self.scroll_pps > 0 then
+        self:setScrollSpeed(0, true)
+    end
     self:persistSetting("xreal_auto_turn_sec", sec)
     UIManager:show(InfoMessage:new{
         text = (sec > 0) and string.format("Автолистание: каждые %d сек (пауза при снятии очков)", sec)
                          or "Автолистание: ВЫКЛ",
         timeout = 1.8,
+    })
+end
+
+function XrealPlugin:setScrollSpeed(pps, silent)
+    self.scroll_pps = pps
+    self.scroll_paused = false
+    self.scroll_frac = 0.0
+    self:persistSetting("xreal_scroll_pps", pps)
+    if pps > 0 then
+        self.auto_turn_sec = 0
+        self:persistSetting("xreal_auto_turn_sec", 0)
+        if self.ui and self.ui.document and self.ui.view and self.ui.view.view_mode ~= "scroll" then
+            self.ui:handleEvent(Event:new("SetViewMode", "scroll"))
+        end
+        self:scheduleScroll()
+        if not silent then
+            UIManager:show(InfoMessage:new{
+                text = string.format("Свиток: %d px/с\nALT / стук слева — пауза | −/+ — отмотка", pps),
+                timeout = 2.0,
+            })
+        end
+    else
+        if self.scroll_task then
+            UIManager:unschedule(self.scroll_task)
+            self.scroll_task = nil
+        end
+        if self.ui and self.ui.document and self.ui.view and self.ui.view.view_mode == "scroll" then
+            self.ui:handleEvent(Event:new("SetViewMode", "page"))
+        end
+        if not silent then
+            UIManager:show(InfoMessage:new{
+                text = "Свиток выключен (постраничный режим)",
+                timeout = 1.5,
+            })
+        end
+    end
+end
+
+function XrealPlugin:toggleScrollPause()
+    if self.scroll_pps <= 0 then return end
+    self.scroll_paused = not self.scroll_paused
+    UIManager:show(InfoMessage:new{
+        text = self.scroll_paused and "Свиток: ПАУЗА" or "Свиток: ПРОДОЛЖИТЬ",
+        timeout = 1.0,
     })
 end
 
@@ -432,16 +517,39 @@ function XrealPlugin:showXrealMenu()
     })
 
     if self.ui.document then
+        local auto_label
+        if self.scroll_pps > 0 then
+            auto_label = string.format("Свиток: %d px/с%s", self.scroll_pps, self.scroll_paused and " (ПАУЗА)" or "")
+        elseif self.auto_turn_sec > 0 then
+            auto_label = string.format("Автолистание: %d с", self.auto_turn_sec)
+        else
+            auto_label = "Свиток / Автолистание: ВЫКЛ"
+        end
         table.insert(items, {
-            text = "Автолистание: " .. (self.auto_turn_sec > 0 and (tostring(self.auto_turn_sec) .. " с") or "ВЫКЛ"),
+            text = auto_label,
             callback = function()
                 local sub = {}
-                for _, opt in ipairs(AUTO_TURN_OPTIONS) do
-                    local mark = (self.auto_turn_sec == opt.sec) and "[x] " or "[ ] "
+                if self.scroll_pps > 0 then
+                    table.insert(sub, {
+                        text = self.scroll_paused and "Продолжить свиток" or "Пауза свитка",
+                        callback = function() self:toggleScrollPause() end,
+                    })
+                end
+                for _, opt in ipairs(SCROLL_SPEED_OPTIONS) do
+                    local mark = (self.scroll_pps == opt.pps) and "[x] " or "[ ] "
                     table.insert(sub, {
                         text = mark .. opt.text,
-                        callback = function() self:setAutoTurn(opt.sec) end,
+                        callback = function() self:setScrollSpeed(opt.pps) end,
                     })
+                end
+                for _, opt in ipairs(AUTO_TURN_OPTIONS) do
+                    if opt.sec > 0 then
+                        local mark = (self.auto_turn_sec == opt.sec and self.scroll_pps == 0) and "[x] " or "[ ] "
+                        table.insert(sub, {
+                            text = mark .. opt.text,
+                            callback = function() self:setAutoTurn(opt.sec) end,
+                        })
+                    end
                 end
                 table.insert(sub, {
                     text = "Пауза при снятии очков: " .. (self.wear_pause and "ВКЛ" or "ВЫКЛ"),
@@ -454,7 +562,7 @@ function XrealPlugin:showXrealMenu()
                         })
                     end,
                 })
-                self:openSubMenu("Автолистание и датчик снятия очков", sub)
+                self:openSubMenu("Плавный свиток и автолистание", sub)
             end,
         })
 
@@ -587,12 +695,31 @@ function XrealPlugin:scheduleAutoTurn()
     UIManager:scheduleIn(1.0, self.auto_task)
 end
 
+function XrealPlugin:hasBlockingOverlay()
+    local stack = UIManager._window_stack
+    if not stack or #stack == 0 then return true end
+    local ui_idx
+    for i = #stack, 1, -1 do
+        if stack[i].widget == self.ui then
+            ui_idx = i
+            break
+        end
+    end
+    if not ui_idx then return true end
+    for i = ui_idx + 1, #stack do
+        local w = stack[i].widget
+        if w and not w.timeout and not w.toast then
+            return true
+        end
+    end
+    return false
+end
+
 function XrealPlugin:tickAutoTurn()
     if not self.auto_turn_sec or self.auto_turn_sec <= 0 then return end
     if not self.ui or not self.ui.document then return end
-    -- Pause while a menu/dialog is open on top of the book
-    local stack = UIManager._window_stack
-    if not stack or stack[#stack].widget ~= self.ui then return end
+    -- Pause while a menu/dialog is open on top of the book (allow brief timed toasts)
+    if self:hasBlockingOverlay() then return end
 
     -- Pause automatically when glasses are removed (/dev/cap_sensor)
     if self.wear_pause and Device.screen and Device.screen.isWorn then
@@ -616,6 +743,49 @@ function XrealPlugin:tickAutoTurn()
     end
 end
 
+function XrealPlugin:scheduleScroll()
+    if self.scroll_task then
+        UIManager:unschedule(self.scroll_task)
+    end
+    local dt = 0.066 -- ~15 fps smooth teleprompter scroll
+    self.scroll_task = function()
+        if self.scroll_pps > 0 then
+            self:tickScroll(dt)
+            UIManager:scheduleIn(dt, self.scroll_task)
+        else
+            self.scroll_task = nil
+        end
+    end
+    UIManager:scheduleIn(dt, self.scroll_task)
+end
+
+function XrealPlugin:tickScroll(dt)
+    if self.scroll_pps <= 0 or self.scroll_paused then return end
+    if not self.ui or not self.ui.document or not self.ui.rolling then return end
+    if not self.ui.view or self.ui.view.view_mode ~= "scroll" then return end
+    -- Auto-pause while any menu or dialog is open on top of the book (allow brief timed toasts)
+    if self:hasBlockingOverlay() then return end
+
+    -- Poll wear sensor once per second (~every 15 ticks)
+    if self.wear_pause and Device.screen and Device.screen.isWorn then
+        self.scroll_wear_tick = (self.scroll_wear_tick + 1) % 15
+        if self.scroll_wear_tick == 0 then
+            local worn = Device.screen:isWorn()
+            if worn == 0 or worn == 1 then
+                self.last_worn = worn
+            end
+        end
+        if self.last_worn == 0 then return end
+    end
+
+    self.scroll_frac = self.scroll_frac + self.scroll_pps * dt
+    local step = math.floor(self.scroll_frac)
+    if step >= 1 then
+        self.scroll_frac = self.scroll_frac - step
+        self.ui.rolling:_gotoPos((self.ui.rolling.current_pos or 0) + step)
+    end
+end
+
 function XrealPlugin:onCloseWidget()
     if self.poll_task then
         UIManager:unschedule(self.poll_task)
@@ -624,6 +794,10 @@ function XrealPlugin:onCloseWidget()
     if self.auto_task then
         UIManager:unschedule(self.auto_task)
         self.auto_task = nil
+    end
+    if self.scroll_task then
+        UIManager:unschedule(self.scroll_task)
+        self.scroll_task = nil
     end
 end
 
@@ -634,13 +808,27 @@ function XrealPlugin:pollGestures()
 
     if g == 1 or g == 5 then
         if self.ui and self.ui.document then
-            self.auto_turn_elapsed = 0
-            UIManager:sendEvent(Event:new("GotoViewRel", 1))
+            if self.scroll_pps > 0 and self.ui.rolling and self.ui.view and self.ui.view.view_mode == "scroll" then
+                self.ui.rolling:_gotoPos((self.ui.rolling.current_pos or 0) + 120)
+            else
+                self.auto_turn_elapsed = 0
+                UIManager:sendEvent(Event:new("GotoViewRel", 1))
+            end
         end
     elseif g == 2 or g == 6 then
         if self.ui and self.ui.document then
-            self.auto_turn_elapsed = 0
-            UIManager:sendEvent(Event:new("GotoViewRel", -1))
+            if self.scroll_pps > 0 and self.ui.rolling and self.ui.view and self.ui.view.view_mode == "scroll" then
+                if g == 2 then
+                    -- Left temple tap toggles scroll pause/resume!
+                    self:toggleScrollPause()
+                else
+                    -- Left head flick rewinds ~120 px
+                    self.ui.rolling:_gotoPos(math.max(0, (self.ui.rolling.current_pos or 0) - 120))
+                end
+            else
+                self.auto_turn_elapsed = 0
+                UIManager:sendEvent(Event:new("GotoViewRel", -1))
+            end
         end
     elseif g == 3 then
         self:setFilter(self.filter_mode + 1, true)
