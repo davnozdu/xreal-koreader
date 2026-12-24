@@ -49,7 +49,7 @@ static void setup(int view) {
 static void put_chunk(int n, int h) {
     uint8_t *b = malloc((size_t)g_fb.view_w * 4 * h);
     for (int y = 0; y < h; y++) memset(b + (size_t)y * g_fb.view_w * 4, shade(n * h + y), (size_t)g_fb.view_w * 4);
-    CHECK(xreal_scroll_put(n, b, g_fb.view_w * 4, 0) == 0, "put %d", n);
+    CHECK(xreal_scroll_put(n, b, g_fb.view_w * 4, 0, h) == 0, "put %d", n);
     free(b);
 }
 

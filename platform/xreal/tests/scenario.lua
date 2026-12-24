@@ -34,16 +34,24 @@ local function eq(a, b, what) if a ~= b then error(string.format("%s: %s, expect
 local function yes(v, what) if not v then error(what, 2) end end
 
 -- Moves to the item of the open menu that starts with text, by buttons only, and presses X
-local function choose(text, wait)
+local function open_menu() -- the contents are a menu inside a container
     local m = top()
-    yes(m.item_table, "no menu open for: " .. text)
+    return m.item_table and m or m[1] and m[1].item_table and m[1]
+end
+local function row(m) -- number of the selected item, title bar buttons do not count
+    local last = m.page < m.page_num and m.perpage or #m.item_table - (m.page - 1) * m.perpage
+    return (m.page - 1) * m.perpage + m.selected.y - (#m.layout - last)
+end
+local function choose(text, wait)
+    local m = open_menu()
+    yes(m, "no menu open for: " .. text)
     local want
     for i, it in ipairs(m.item_table) do
-        if it.text:gsub("^[●○] ", ""):sub(1, #text) == text then want = i; break end
+        if it.text:gsub("^● ", ""):gsub("^○ ", ""):sub(1, #text) == text then want = i; break end
     end
     yes(want, "no item: " .. text)
-    for _ = 1, #m.item_table + 1 do
-        if (m.page - 1) * m.perpage + m.selected.y == want then
+    for _ = 1, #m.item_table + 9 do
+        if row(m) == want then
             key(X, wait)
             return
         end
@@ -83,7 +91,7 @@ function P.book()
     local main = top()
     local n = #main.item_table
     for i = 1, n do
-        eq((main.page - 1) * main.perpage + main.selected.y, i, "position in the menu")
+        eq(row(main), i, "position in the menu")
         key(MINUS, 0.06)
     end
     eq(main.selected.y, 1, "menu does not wrap around")
@@ -122,7 +130,7 @@ function P.book()
     menu("Листание", "Страница каждые 15"); sleep(0.2); leave(); eq(u.xreal.auto_turn_sec, 15, "auto turn on")
     menu("Листание", "Листать самому"); leave(); eq(u.xreal.auto_turn_sec, 0, "auto turn off")
     for i = 0, 3 do u.xreal:setFilter(i); sleep(0.4); shot("filter" .. i) end
-    u.xreal:setFilter(0); u.rolling:onGotoPage(1); sleep(0.4); shot("picture-night")
+    u.xreal:setFilter(0); u.rolling:onGotoPage(2); sleep(0.4); shot("picture-night"); u.rolling:onGotoPage(3); sleep(0.4); shot("picture-night2")
 
     for _ = 1, 20 do key(PLUS, 0.02) end
     sleep(0.5); yes(reading(), "lost the book after quick presses")
@@ -193,9 +201,11 @@ function P.comic() -- started with the scroll switched on: used to crash here
         shot("zoom" .. i)
         key(PLUS, 0.3); key(MINUS, 0.3); yes(reading(), "page turning in zoom " .. i)
     end
+    menu("Строка внизу"); sleep(0.3); leave(); shot("footer"); menu("Строка внизу"); sleep(0.3); leave(); shot("no-footer")
     menu("Листание", "Страница каждые 15"); leave()
     menu("Цвета", "Дневная"); leave(); eq(G_reader_settings:readSetting("xreal_color_filter_comics"), 2, "own filter")
     eq(G_reader_settings:readSetting("xreal_color_filter") or 0, 0, "book filter touched")
+    menu("Как показывать", "Страница целиком"); sleep(0.5); leave(); shot("whole-paper")
 end
 
 function P.files()
@@ -203,7 +213,7 @@ function P.files()
     yes(u.file_chooser, "not the file list"); shot("list")
     key(ALT); yes(top().item_table and top() ~= u, "ALT does not open the menu"); shot("menu"); leave()
     for _ = 1, 10 do
-        local it = u.file_chooser.item_table[(u.file_chooser.page - 1) * u.file_chooser.perpage + u.file_chooser.selected.y]
+        local it = u.file_chooser.item_table[row(u.file_chooser)]
         if it and it.path and it.path:match("book%.epub$") then
             key(X, 3); yes(ui().rolling, "X does not open the book")
             return
@@ -216,9 +226,15 @@ end
 function P.keyboard()
     local u = ui()
     key(X); choose("Синхронизация"); shot("sync")
-    local login
-    for _, it in ipairs(u.xreal:syncItems()) do if it.text:lower():find("вход") or it.text:lower():find("login") then login = true end end
-    yes(login, "no way to log in")
+    local _ = require("gettext")
+    choose(_("Register"), 0.8); shot("login")
+    local dialog
+    for _, w in ipairs(UIManager._window_stack) do if w.widget.input_fields then dialog = w.widget end end
+    yes(dialog, "no login dialog")
+    key(MINUS, 0.1); key(X, 0.3); shot("login-key") -- one letter
+    yes(#dialog:getFields()[1] > 0, "the keyboard does not type")
+    key(ALT, 0.5); shot("login-alt"); leave()
+    key(X); choose("Синхронизация")
     key(X, 0.8) -- first item: server address, with the keyboard on screen
     shot("keyboard")
     for _ = 1, 12 do key(MINUS, 0.05) end

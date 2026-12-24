@@ -653,8 +653,8 @@ int xreal_scroll_open(int top, int h) {
     return rc;
 }
 
-/* Rows of an RGBA picture for chunk n, starting at its row 'first'; the rest is paper. */
-int xreal_scroll_put(int n, const void *rgba, int stride, int first) {
+/* Chunk n = rows [first, rows) of an RGBA picture; what is missing at the end is paper. */
+int xreal_scroll_put(int n, const void *rgba, int stride, int first, int rows) {
     const int h = g_sc.h, w = g_fb.view_w;
     if (n < 0 || !h || !rgba) return -1;
     if (first < 0) first = 0;
@@ -667,9 +667,9 @@ int xreal_scroll_put(int n, const void *rgba, int stride, int first) {
     pthread_mutex_unlock(&g_lock);
     /* The thread never reads a slot without have[]: convert outside the lock. */
     for (int y = 0; y < h; y++) {
-        const uint8_t *a = y + first < h ? (const uint8_t *)rgba + (size_t)(y + first) * stride : paper;
-        const uint8_t *b = y + first + 1 < h ? (const uint8_t *)rgba + (size_t)(y + first + 1) * stride
-                         : y + first < h ? a : paper;
+        const uint8_t *a = y + first < rows ? (const uint8_t *)rgba + (size_t)(y + first) * stride : paper;
+        const uint8_t *b = y + first + 1 < rows ? (const uint8_t *)rgba + (size_t)(y + first + 1) * stride
+                         : y + first < rows ? a : paper;
         row_luma(a, w, s->y + (size_t)y * w);
         row_chroma(a, b, w, s->u + (size_t)y * (w / 2), s->v + (size_t)y * (w / 2));
     }

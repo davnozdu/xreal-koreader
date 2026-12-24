@@ -391,10 +391,18 @@ end
 
 function VirtualKey:onFocus()
     self[1].inner_bordersize = self.focused_bordersize
+    if Device.isXreal and Device:isXreal() then
+        -- The buttons are the only way to type there: the key has to stand out
+        self._plain_background = self._plain_background or self[1].background
+        self[1].background = Blitbuffer.COLOR_GRAY_9
+    end
 end
 
 function VirtualKey:onUnfocus()
     self[1].inner_bordersize = 0
+    if self._plain_background then
+        self[1].background = self._plain_background
+    end
 end
 
 function VirtualKey:onTapSelect(skip_flash)

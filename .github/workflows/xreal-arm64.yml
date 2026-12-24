@@ -177,8 +177,12 @@ jobs:
             dist/SHA256SUMS.txt
 
   test:
-    name: Press the buttons (aarch64, no glasses)
+    name: Without the glasses (aarch64, ${{ matrix.part }})
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [buttons, scroll]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     permissions:
@@ -195,11 +199,11 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil gcc
           tar -xzf dl/xreal-koreader-arm64.tar.gz -C "$RUNNER_TEMP"
           sudo mkdir -p /usrdata/opt/packages/koreader && sudo chown "$USER" /usrdata/opt/packages/koreader
-          platform/xreal/tests/run.sh "$RUNNER_TEMP/xreal-koreader" "$RUNNER_TEMP/out"
+          platform/xreal/tests/run.sh "$RUNNER_TEMP/xreal-koreader" "$RUNNER_TEMP/out" ${{ matrix.part }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: test-pictures
+          name: test-pictures-${{ matrix.part }}
           path: ${{ runner.temp }}/out
 
   release:

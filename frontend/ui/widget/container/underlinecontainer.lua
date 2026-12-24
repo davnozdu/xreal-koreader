@@ -6,9 +6,14 @@ a line under its child node.
 
 local BD = require("ui/bidi")
 local Blitbuffer = require("ffi/blitbuffer")
+local Device = require("device")
 local Geom = require("ui/geometry")
 local Size = require("ui/size")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
+
+-- On the glasses there is no finger to point with and a thin line is hard to find at a
+-- glance: shade the whole focused row as well.
+local shade_focused = Device.isXreal and Device:isXreal() and 0.25
 
 local UnderlineContainer = WidgetContainer:extend{
     linesize = Size.line.thick,
@@ -82,7 +87,7 @@ end
 --- Repaint the line and the focus bar above it, leaving the child content alone.
 --- Returns false when we cannot do that by ourselves.
 function UnderlineContainer:repaintFocusIndicator(bb)
-    if not self._painted then return false end
+    if not self._painted or shade_focused then return false end
     -- Without a background we don't know what colour to paint the now-unfocused bar.
     if self:_focusBarHeight() > 0 and not self.background then return false end
     local line_x, line_width = self:_getLineXAndWidth()
@@ -127,6 +132,9 @@ function UnderlineContainer:paintTo(bb, x, y)
     bb:paintRect(line_x, bottom - linesize, line_width, linesize, self.color)
     if self.focused then
         self:_paintFocusBar(bb, line_x, bottom, line_width)
+        if shade_focused then
+            bb:darkenRect(x, y, container_size.w, container_size.h, shade_focused)
+        end
     end
 end
 

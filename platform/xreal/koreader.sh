@@ -29,6 +29,7 @@ return {
     ["home_dir"] = "$DATA/books",
     ["language"] = "ru",
     ["quickstart_shown_version"] = 9999999999,
+    ["color_rendering"] = true,
     ["auto_save_settings_interval_minutes"] = 1,
     ["copt_h_page_margins"] = { 80, 80 },
     ["copt_t_page_margin"] = 40,

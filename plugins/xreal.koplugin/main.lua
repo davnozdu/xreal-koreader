@@ -366,17 +366,19 @@ end
 --- Draws document rows [n*h, (n+1)*h) for the scroll engine.
 function XrealPlugin:renderChunk(n)
     local ui, h = self.ui, self.scroll_h
+    -- A whole view, though a chunk is shorter by the status bar: the engine cannot go below
+    -- the last full view, and the end of the book is at the bottom of that
+    local view_h = ui.view.visible_area.h
     local doc, w = ui.document, Screen:getWidth()
     local pos = ui.rolling.current_pos or 0
     local count = doc:getPartialRerenderingsCount()
-    if self.chunk_bb and self.chunk_bb:getHeight() ~= h then
+    if self.chunk_bb and self.chunk_bb:getHeight() ~= view_h then
         self.chunk_bb:free()
         self.chunk_bb = nil
     end
-    self.chunk_bb = self.chunk_bb or Blitbuffer.new(w, h, Blitbuffer.TYPE_BBRGB32)
-    doc:drawCurrentViewByPos(self.chunk_bb, 0, 0, Geom:new{ x = 0, y = 0, w = w, h = h }, n * h)
+    self.chunk_bb = self.chunk_bb or Blitbuffer.new(w, view_h, Blitbuffer.TYPE_BBRGB32)
+    doc:drawCurrentViewByPos(self.chunk_bb, 0, 0, Geom:new{ x = 0, y = 0, w = w, h = view_h }, n * h)
     ui.view:drawSavedHighlight(self.chunk_bb, 0, 0)
-    -- CRengine does not go below the last screenful: the wanted rows are further down in the picture
     local first = math.max(0, n * h - doc:getCurrentPos())
     doc:gotoPos(pos)
     if doc:getPartialRerenderingsCount() ~= count then return false end -- layout has moved
@@ -386,12 +388,14 @@ end
 function XrealPlugin:startScroll()
     local ui = self.ui
     local view, rolling, doc = ui.view, ui.rolling, ui.document
-    local h, pos = view.visible_area.h, rolling.current_pos or 0
+    local pos, top = rolling.current_pos or 0, view.state.offset.y
+    -- The status bar lies over the bottom of the text and stays in place
+    local h = math.min(view.visible_area.h, ui.dimen.h - view.footer:getHeight() - top)
     self.scroll_h = h
     self.scroll_end = math.max(0, math.min(doc.info.doc_height - h,
         doc.info.doc_height - ui.dimen.h + view.footer:getHeight()))
     if pos >= self.scroll_end then return end
-    if not Screen:scrollOpen(view.state.offset.y, h) then return end
+    if not Screen:scrollOpen(top, h) then return end
     local n = math.floor(pos / h)
     if self:renderChunk(n) and self:renderChunk(n + 1)
             and Screen:scrollStart(pos, self.scroll_end, self.scroll_pps) then
@@ -404,9 +408,20 @@ end
 function XrealPlugin:syncScroll()
     if self.scrolling then
         self.synced_at = time.now()
+        self.syncing = true
         self.ui.rolling:_gotoPos(Screen:scrollPos())
+        self.syncing = false
     end
 end
+
+--- Something else moved the book (a synchronised position, a link): go on from there.
+function XrealPlugin:onPosUpdate()
+    if self.scrolling and not self.syncing then
+        self.scrolling = false
+        Screen:scrollStop()
+    end
+end
+XrealPlugin.onDocumentRerendered = XrealPlugin.onPosUpdate
 
 --- Stops the motion. Returns true if the page under it has to be redrawn first.
 function XrealPlugin:suspendScroll()
@@ -505,10 +520,40 @@ function XrealPlugin:loadFilter()
     Screen:setColorFilter(self.filter_mode)
 end
 
+--- Comics: nothing but the drawing. Black around it, no status bar unless asked for.
+function XrealPlugin:applyComicsLook()
+    if not self.is_comics then return end
+    local view = self.ui.view
+    local black = Screen.night_mode and Blitbuffer.COLOR_WHITE or Blitbuffer.COLOR_BLACK
+    view.outer_page_color, view.page_bgcolor, view.page_gap.color = black, black, black
+    local footer = view.footer
+    local mode = setting("xreal_comics_footer", false) and footer.mode_list.page_progress or footer.mode_list.off
+    if footer.mode ~= mode then
+        footer:applyFooterMode(mode)
+        footer:refreshFooter(true, true)
+    end
+end
+
+function XrealPlugin:onReaderReady()
+    self:applyComicsLook()
+end
+
+function XrealPlugin:toggleFooter()
+    if self.is_comics then -- books keep their own choice
+        self:persist("xreal_comics_footer", not setting("xreal_comics_footer", false))
+        self:applyComicsLook()
+        UIManager:setDirty("all", "full")
+    else
+        self.ui:handleEvent(Event:new("ToggleFooterMode"))
+        G_reader_settings:flush()
+    end
+end
+
 function XrealPlugin:setFilter(mode)
     self.filter_mode = mode
     self:persist(self:filterKey(), mode)
     Screen:setColorFilter(mode)
+    self:applyComicsLook()
     if self.ui.rolling then
         self.ui.document:resetBufferCache() -- pictures are drawn differently
     end
@@ -594,6 +639,7 @@ function XrealPlugin:openMenu(title, get_items, back)
         width = math.min(Screen:getWidth() - 60, 1100),
         height = math.min(Screen:getHeight() - 60, 860),
         single_line = true,
+        mergeTitleBarIntoLayout = function() end, -- ALT closes: no need to step over the cross
         items_per_page = 12,
         onMenuSelect = function(_, item)
             if item.sub then
@@ -608,7 +654,7 @@ function XrealPlugin:openMenu(title, get_items, back)
         end,
         close_callback = back, -- ALT: one level up
     }
-    UIManager:show(m)
+    UIManager:show(m, nil, nil, math.floor((Screen:getWidth() - m.width) / 2), math.floor((Screen:getHeight() - m.height) / 2))
 end
 
 function XrealPlugin:navigationItems()
@@ -833,10 +879,7 @@ function XrealPlugin:mainItems()
     add{ text = "Окно: " .. WINDOWS[Screen:getViewMode()].name, title = "Размер окна (книга откроется заново)",
          sub = function() return self:windowItems() end }
     if ui.document then
-        add{ text = "Строка внизу (время, страница): показать / убрать", callback = function()
-            ui:handleEvent(Event:new("ToggleFooterMode"))
-            G_reader_settings:flush()
-        end }
+        add{ text = "Строка внизу (время, страница): показать / убрать", callback = function() self:toggleFooter() end }
     end
     add{ text = "Жесты", sub = function() return self:gestureItems() end }
     if ui.document and ui.kosync then

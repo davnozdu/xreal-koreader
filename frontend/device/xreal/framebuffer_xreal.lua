@@ -14,7 +14,7 @@ int xreal_is_worn(void);
 void xreal_pose_config(int tap_enabled, int head_enabled, int head_sensitivity);
 int xreal_pose_poll(void);
 int xreal_scroll_open(int top, int h);
-int xreal_scroll_put(int n, const void *rgba, int stride, int first);
+int xreal_scroll_put(int n, const void *rgba, int stride, int first, int rows);
 int xreal_scroll_start(int pos, int end, int px_per_s);
 int xreal_scroll_stop(void);
 int xreal_scroll_pos(void);
@@ -37,6 +37,8 @@ function framebuffer:init()
     if xreal_fb.xreal_fb_open(w, h, stride) ~= 0 then
         error("Failed to open XREAL One Pro display")
     end
+    -- The filter decides (see setColorFilter): a saved night mode would be applied on top of it
+    if G_reader_settings then G_reader_settings:delSetting("night_mode") end
     self:setColorFilter(G_reader_settings and G_reader_settings:readSetting("xreal_color_filter") or 0)
     -- RGB32 is what CRengine and MuPDF render, so page blits are plain copies.
     self.bb = BB.new(w[0], h[0], BB.TYPE_BBRGB32, xreal_fb.xreal_fb_data(), stride[0], w[0])
@@ -72,8 +74,18 @@ end
 --- Changes the filter only: the caller has to redraw.
 function framebuffer:setColorFilter(mode)
     xreal_fb.xreal_fb_set_filter(mode)
-    -- Tells CRengine to pre-invert pictures, so that they come out as positives.
-    self.filter_inverts = mode == 0 or mode == 1
+    -- For KOReader an inverting filter is a night mode done by the hardware: pictures,
+    -- covers and highlight colours are inverted beforehand and come out as they should.
+    self.night_mode = mode == 0 or mode == 1
+end
+
+function framebuffer:getHWNightmode()
+    return self.night_mode
+end
+
+--- KOReader's own night mode switch
+function framebuffer:setHWNightmode(toggle)
+    self:setColorFilter(toggle and 0 or 2)
 end
 
 function framebuffer:getColorFilter()
@@ -107,7 +119,7 @@ end
 
 --- bb: RGB32 picture of chunk n, of which the first rows are skipped
 function framebuffer:scrollPut(n, bb, first)
-    return xreal_fb.xreal_scroll_put(n, bb.data, bb.stride, first or 0) == 0
+    return xreal_fb.xreal_scroll_put(n, bb.data, bb.stride, first or 0, bb:getHeight()) == 0
 end
 
 function framebuffer:scrollStart(pos, end_pos, px_per_s)

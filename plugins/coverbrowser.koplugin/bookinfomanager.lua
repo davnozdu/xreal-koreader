@@ -198,8 +198,10 @@ function BookInfoManager:createDB()
         -- Update version
         db_conn:exec(string.format("PRAGMA user_version=%d;", BOOKINFO_DB_VERSION))
 
-        -- Say hi!
-        UIManager:show(InfoMessage:new{text =_("Book info cache database updated."), timeout = 3 })
+        -- Say hi! (but not over the first book ever opened)
+        if db_version > 0 then
+            UIManager:show(InfoMessage:new{text =_("Book info cache database updated."), timeout = 3 })
+        end
     end
     db_conn:close()
     self.db_created = true
