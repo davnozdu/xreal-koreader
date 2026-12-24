@@ -17,9 +17,9 @@ XREAL One Pro plugin for KOReader:
 local Device = require("device")
 local Event = require("ui/event")
 local InfoMessage = require("ui/widget/infomessage")
+local InputContainer = require("ui/widget/container/inputcontainer")
 local Menu = require("ui/widget/menu")
 local UIManager = require("ui/uimanager")
-local WidgetContainer = require("ui/widget/container/widgetcontainer")
 
 if not Device.isXreal or not Device:isXreal() then
     return { disabled = true }
@@ -42,7 +42,7 @@ local MARGIN_PRESETS = {
 local FONT_SIZES = { 20, 24, 28, 32, 36, 42 }
 local LINE_SPACINGS = { 115, 125, 135, 150 }
 
-local XrealPlugin = WidgetContainer:extend{
+local XrealPlugin = InputContainer:extend{
     name = "xreal",
     is_doc_only = false,
 }
