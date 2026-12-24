@@ -62,8 +62,8 @@ jobs:
             sudo chmod +x "/opt/xreal-tc/bin/aarch64-linux-gnu-${tool}"
           done
 
-          echo "/opt/xreal-tc/bin" >> "$GITHUB_PATH"
           echo "/opt/linaro/${TC_NAME}/bin" >> "$GITHUB_PATH"
+          echo "/opt/xreal-tc/bin" >> "$GITHUB_PATH"
           "/opt/xreal-tc/bin/aarch64-linux-gnu-gcc" --version | head -n 2
 
       - name: Build KOReader (aarch64 / glibc 2.25)
@@ -72,6 +72,7 @@ jobs:
           CHOST: aarch64-linux-gnu
           PARALLEL_JOBS: 4
         run: |
+          sed -i 's/-ffile-prefix-map=/-fdebug-prefix-map=/g' base/Makefile.defs
           make TARGET=remarkable-aarch64 CHOST=aarch64-linux-gnu PARALLEL_JOBS=4 update-prepare
 
       - name: Build XREAL One Pro OSD framebuffer bridge (libxreal_ko_fb.so)
