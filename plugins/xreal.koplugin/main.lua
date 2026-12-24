@@ -83,9 +83,9 @@ function XrealPlugin:init()
                 local k = event.args[1].key
                 if ui.document then
                     if k == "Up" then
-                        return orig_handle(ui, Event:new("GotoViewRel", -1))
-                    elseif k == "Down" then
                         return orig_handle(ui, Event:new("GotoViewRel", 1))
+                    elseif k == "Down" then
+                        return orig_handle(ui, Event:new("GotoViewRel", -1))
                     elseif k == "Press" or k == "Back" then
                         plugin:showXrealMenu()
                         return true

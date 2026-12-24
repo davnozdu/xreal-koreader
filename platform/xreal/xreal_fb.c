@@ -568,9 +568,9 @@ int xreal_pose_poll(void) {
     }
 
     double rate = (dyaw * 1000.0) / (double)dt_ms; /* deg/s */
-    /* In Pilot frame (Y up): turning head right decreases yaw (negative rate). */
+    /* Head flick right (+yaw rate) -> next page (+1), left (-yaw rate) -> prev page (-1). */
     if (fabs(rate) >= (double)g_pose.head_rate_thresh) {
-        int dir = (rate < 0.0) ? +1 : -1; /* +1 = right (next), -1 = left (prev) */
+        int dir = (rate > 0.0) ? +1 : -1; /* +1 = right (next), -1 = left (prev) */
         if (g_pose.accum_dir != dir) {
             g_pose.accum_dir = dir;
             g_pose.accum_yaw = fabs(dyaw);
