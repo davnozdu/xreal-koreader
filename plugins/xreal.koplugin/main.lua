@@ -1,21 +1,18 @@
 --[[--
 XREAL One Pro plugin for KOReader:
   - Dedicated 4-button vertical menu (Up/Down = +/-, Select = X, Back = ALT)
-    so every setting, book browser, and exit works cleanly without a touchscreen.
   - Eye-comfort OLED color filters (Night OLED, Warm Amber, Day Paper, Comics)
-  - Hands-free page turning via phost (/dev/shm/xreal_pose):
-      * 2x right temple tap -> Next page
-      * 2x left temple tap  -> Previous page
-      * 3x right temple tap -> Cycle eye-comfort color filter
-      * 3x left temple tap  -> Toggle head-flick page turning
-      * Crisp head flick right / left -> Next / Previous page
-  - Smart temple button navigation:
-      * While reading: "+" Prev page, "-" Next page, "X" or "ALT" -> XREAL Menu
-      * In file browser: "+"/"-" move, "X" open book/folder, "ALT" -> XREAL Menu
+  - Dynamic centered viewport: Book (1120x920) <-> Wide 2-Page / Comics (1560x980)
+  - 1-page / 2-page spread toggle, font family & size picker (+ /media_data/fonts)
+  - Auto-turn timer with automatic pause when glasses are removed (/dev/cap_sensor)
+  - Minimal bottom status bar (clock, page, %, chapter progress)
+  - KOSync progress sync access
+  - Instant zero-lag temple tap (R next / L prev) & gentle head-flick page turns
 --]]
 
 local Device = require("device")
 local Event = require("ui/event")
+local FontList = require("fontlist")
 local InfoMessage = require("ui/widget/infomessage")
 local InputContainer = require("ui/widget/container/inputcontainer")
 local Menu = require("ui/widget/menu")
@@ -43,6 +40,14 @@ local MARGIN_PRESETS = {
 
 local FONT_SIZES = { 12, 14, 16, 18, 20, 22, 24, 28, 32, 36 }
 local LINE_SPACINGS = { 115, 125, 135, 150 }
+local AUTO_TURN_OPTIONS = {
+    { sec = 0,  text = "Выключено" },
+    { sec = 15, text = "Каждые 15 сек (быстро)" },
+    { sec = 25, text = "Каждые 25 сек" },
+    { sec = 35, text = "Каждые 35 сек (комфорт)" },
+    { sec = 45, text = "Каждые 45 сек" },
+    { sec = 60, text = "Каждые 60 сек (медленно)" },
+}
 
 local XrealPlugin = InputContainer:extend{
     name = "xreal",
@@ -64,16 +69,37 @@ function XrealPlugin:init()
     end
     self.head_enabled = G_reader_settings:isTrue("xreal_head_enabled")
     self.head_sens = G_reader_settings:readSetting("xreal_head_sens") or 1
-    -- Disable KOReader's touch-oriented exit confirmation popup; use our XREAL menu to exit cleanly
+
+    self.auto_turn_sec = G_reader_settings:readSetting("xreal_auto_turn_sec") or 0
+    if G_reader_settings:hasNot("xreal_wear_pause") then
+        G_reader_settings:makeTrue("xreal_wear_pause")
+    end
+    self.wear_pause = G_reader_settings:isTrue("xreal_wear_pause")
+    self.auto_turn_elapsed = 0
+    self.last_worn = 1
+
+    -- Seed minimal status bar (clock, page, %, chapter) if footer not configured yet
+    if G_reader_settings:hasNot("footer") then
+        G_reader_settings:saveSetting("footer", {
+            all_at_once = true,
+            auto_refresh_time = true,
+            chapter_progress = true,
+            page_progress = true,
+            pages_left = true,
+            percentage = true,
+            time = true,
+            disable_progress_bar = false,
+            height_factor = 0.6,
+            text_font_size = 13,
+        })
+    end
+
+    -- Disable KOReader's touch-oriented exit confirmation popup
     G_reader_settings:saveSetting("back_to_exit", "disable")
 
     self:applyGestureConfig()
 
-    -- Intercept the 4 XREAL temple keys at self.ui.handleEvent BEFORE propagateEvent(),
-    -- because WidgetContainer:handleEvent dispatches to child modules (rolling/paging/
-    -- keyselection/config/back) before checking self.ui.key_events.
-    -- Popup menus/dialogs are above self.ui in UIManager's window stack, so they receive
-    -- Up/Down/Press/Back normally when open.
+    -- Intercept the 4 XREAL temple keys at self.ui.handleEvent BEFORE propagateEvent()
     if not self.ui._xreal_wrapped then
         self.ui._xreal_wrapped = true
         local plugin = self
@@ -83,8 +109,10 @@ function XrealPlugin:init()
                 local k = event.args[1].key
                 if ui.document then
                     if k == "Up" then
+                        plugin.auto_turn_elapsed = 0
                         return orig_handle(ui, Event:new("GotoViewRel", 1))
                     elseif k == "Down" then
+                        plugin.auto_turn_elapsed = 0
                         return orig_handle(ui, Event:new("GotoViewRel", -1))
                     elseif event.handler == "onKeyPress" and (k == "Press" or k == "Back") then
                         plugin:showXrealMenu()
@@ -102,17 +130,13 @@ function XrealPlugin:init()
     end
 
     self:schedulePoll()
+    self:scheduleAutoTurn()
 
     local th = os.getenv("XREAL_TEST_HOOK")
     if th and not _G._xreal_test_started then
         _G._xreal_test_started = true
         dofile(th)
     end
-end
-
-function XrealPlugin:onXrealShowMenu()
-    self:showXrealMenu()
-    return true
 end
 
 function XrealPlugin:applyGestureConfig()
@@ -128,6 +152,18 @@ function XrealPlugin:persistSetting(key, value)
         self.ui.doc_settings:saveSetting(key, value)
         pcall(function() self.ui.doc_settings:flush() end)
     end
+end
+
+function XrealPlugin:cleanExit(code)
+    if self.ui and self.ui.document then
+        if self.ui.saveSettings then pcall(self.ui.saveSettings, self.ui) end
+        if self.ui.onClose then pcall(self.ui.onClose, self.ui) end
+    end
+    pcall(function() G_reader_settings:flush() end)
+    if Device.screen and Device.screen.close then
+        pcall(Device.screen.close, Device.screen)
+    end
+    ffi.C._exit(code or 0)
 end
 
 function XrealPlugin:setFilter(mode, show_toast)
@@ -154,6 +190,18 @@ function XrealPlugin:applyFontSize(size)
     UIManager:show(InfoMessage:new{
         text = string.format("Размер шрифта: %d (сохранено)", size),
         timeout = 1.2,
+    })
+end
+
+function XrealPlugin:applyFontFamily(font_name)
+    self:persistSetting("font", font_name)
+    if self.ui and self.ui.document then
+        self.ui:handleEvent(Event:new("SetFont", font_name))
+        if self.ui.saveSettings then pcall(self.ui.saveSettings, self.ui) end
+    end
+    UIManager:show(InfoMessage:new{
+        text = "Шрифт: " .. font_name,
+        timeout = 1.3,
     })
 end
 
@@ -196,15 +244,35 @@ function XrealPlugin:applyMarginPreset(h, v)
     })
 end
 
+function XrealPlugin:setAutoTurn(sec)
+    self.auto_turn_sec = sec
+    self.auto_turn_elapsed = 0
+    self:persistSetting("xreal_auto_turn_sec", sec)
+    UIManager:show(InfoMessage:new{
+        text = (sec > 0) and string.format("Автолистание: каждые %d сек (пауза при снятии очков)", sec)
+                         or "Автолистание: ВЫКЛ",
+        timeout = 1.8,
+    })
+end
+
+function XrealPlugin:toggleStatusBar()
+    if self.ui then
+        self.ui:handleEvent(Event:new("ToggleFooterMode"))
+        pcall(function() G_reader_settings:flush() end)
+    end
+end
+
 function XrealPlugin:openSubMenu(title, items)
+    local sw = Device.screen:getWidth()
+    local sh = Device.screen:getHeight()
     local m
     m = Menu:new{
         title = title,
         item_table = items,
         is_borderless = false,
         is_popout = true,
-        width = 1040,
-        height = 840,
+        width = math.min(sw - 60, 1100),
+        height = math.min(sh - 60, 860),
         single_line = true,
         items_per_page = 12,
         onMenuSelect = function(_, item)
@@ -217,13 +285,72 @@ function XrealPlugin:openSubMenu(title, items)
     UIManager:show(m)
 end
 
+function XrealPlugin:openFontMenu()
+    local cur_font = (self.ui and self.ui.doc_settings and self.ui.doc_settings:readSetting("font"))
+        or G_reader_settings:readSetting("font") or "Noto Serif"
+    local sub = {}
+    local fonts = FontList:getFontList() or {}
+    for _, name in ipairs(fonts) do
+        local mark = (name == cur_font) and "[x] " or "[ ] "
+        table.insert(sub, {
+            text = mark .. name,
+            callback = function() self:applyFontFamily(name) end,
+        })
+    end
+    if #sub == 0 then
+        table.insert(sub, { text = "Шрифты не найдены (кладите .ttf в /media_data/fonts)" })
+    end
+    self:openSubMenu("Шрифт книги (+ /media_data/fonts)", sub)
+end
+
+function XrealPlugin:openKosyncMenu()
+    local kosync = self.ui and self.ui.kosync
+    if not kosync then
+        UIManager:show(InfoMessage:new{
+            text = "Плагин KOSync недоступен в этом экране (откройте книгу)",
+            timeout = 2,
+        })
+        return
+    end
+    local items = {}
+    kosync:addToMainMenu(items)
+    local entry = items.progress_sync
+    local function buildSub(src)
+        local out = {}
+        for _, it in ipairs(src or {}) do
+            local label = type(it.text_func) == "function" and it.text_func() or it.text
+            if label then
+                if it.callback then
+                    table.insert(out, { text = label, callback = it.callback })
+                elseif it.sub_item_table then
+                    table.insert(out, {
+                        text = label .. "...",
+                        callback = function()
+                            self:openSubMenu(label, buildSub(it.sub_item_table))
+                        end,
+                    })
+                end
+            end
+        end
+        return out
+    end
+    if entry and entry.sub_item_table then
+        self:openSubMenu("Синхронизация прогресса (KOSync)", buildSub(entry.sub_item_table))
+    else
+        UIManager:show(InfoMessage:new{ text = "KOSync не инициализирован", timeout = 2 })
+    end
+end
+
 function XrealPlugin:showXrealMenu()
-    local cur_font = (self.ui and self.ui.doc_settings and self.ui.doc_settings:readSetting("copt_font_size"))
+    local cur_font_size = (self.ui and self.ui.doc_settings and self.ui.doc_settings:readSetting("copt_font_size"))
         or G_reader_settings:readSetting("copt_font_size") or 16
+    local cur_font_name = (self.ui and self.ui.doc_settings and self.ui.doc_settings:readSetting("font"))
+        or G_reader_settings:readSetting("font") or "Noto Serif"
     local cur_ls = (self.ui and self.ui.doc_settings and self.ui.doc_settings:readSetting("copt_line_spacing"))
         or G_reader_settings:readSetting("copt_line_spacing") or 135
     local cur_pages = (self.ui and self.ui.doc_settings and self.ui.doc_settings:readSetting("copt_visible_pages"))
         or G_reader_settings:readSetting("copt_visible_pages") or 1
+    local view_mode = (Device.screen and Device.screen.getViewMode) and Device.screen:getViewMode() or 0
     local sens_names = { [0] = "Низкая", [1] = "Средняя", [2] = "Высокая" }
 
     local items = {}
@@ -265,20 +392,21 @@ function XrealPlugin:showXrealMenu()
 
     if self.ui.document then
         table.insert(items, {
-            text = string.format("Размер шрифта: %d", cur_font),
+            text = string.format("Шрифт: %s (%d)", cur_font_name, cur_font_size),
             callback = function()
                 local sub = {
-                    { text = "Крупнее (+2)", callback = function() self:applyFontSize(cur_font + 2) end },
-                    { text = "Мельче (−2)",  callback = function() self:applyFontSize(math.max(10, cur_font - 2)) end },
+                    { text = "Выбрать гарнитуру шрифта...", callback = function() self:openFontMenu() end },
+                    { text = "Крупнее (+2)", callback = function() self:applyFontSize(cur_font_size + 2) end },
+                    { text = "Мельче (−2)",  callback = function() self:applyFontSize(math.max(10, cur_font_size - 2)) end },
                 }
                 for _, sz in ipairs(FONT_SIZES) do
-                    local mark = (cur_font == sz) and "[x] " or "[ ] "
+                    local mark = (cur_font_size == sz) and "[x] " or "[ ] "
                     table.insert(sub, {
-                        text = mark .. tostring(sz),
+                        text = mark .. "Размер " .. tostring(sz),
                         callback = function() self:applyFontSize(sz) end,
                     })
                 end
-                self:openSubMenu("Размер шрифта", sub)
+                self:openSubMenu("Шрифт и размер", sub)
             end,
         })
 
@@ -288,75 +416,120 @@ function XrealPlugin:showXrealMenu()
                 self:applyVisiblePages((cur_pages == 2) and 1 or 2)
             end,
         })
+    end
 
+    table.insert(items, {
+        text = (view_mode == 1) and "Ширина окна: Широкий 1560×980 (Комиксы / 2 стр.)"
+                                 or "Ширина окна: Книга 1120×920 (по центру)",
+        callback = function()
+            local next_mode = (view_mode == 1) and 0 or 1
+            if Device.screen and Device.screen.setViewMode then
+                Device.screen:setViewMode(next_mode)
+            end
+            -- Exit with 85 so koreader.sh immediately restarts right back into the same book
+            self:cleanExit(85)
+        end,
+    })
+
+    if self.ui.document then
         table.insert(items, {
-            text = "Центровка / поля под линзы",
+            text = "Автолистание: " .. (self.auto_turn_sec > 0 and (tostring(self.auto_turn_sec) .. " с") or "ВЫКЛ"),
             callback = function()
                 local sub = {}
-                for _, p in ipairs(MARGIN_PRESETS) do
+                for _, opt in ipairs(AUTO_TURN_OPTIONS) do
+                    local mark = (self.auto_turn_sec == opt.sec) and "[x] " or "[ ] "
                     table.insert(sub, {
-                        text = p.text,
-                        callback = function() self:applyMarginPreset(p.h, p.v) end,
+                        text = mark .. opt.text,
+                        callback = function() self:setAutoTurn(opt.sec) end,
                     })
                 end
-                self:openSubMenu("Центровка под линзы", sub)
+                table.insert(sub, {
+                    text = "Пауза при снятии очков: " .. (self.wear_pause and "ВКЛ" or "ВЫКЛ"),
+                    callback = function()
+                        self.wear_pause = not self.wear_pause
+                        self:persistSetting("xreal_wear_pause", self.wear_pause)
+                        UIManager:show(InfoMessage:new{
+                            text = self.wear_pause and "Пауза при снятии очков: ВКЛ" or "Пауза при снятии очков: ВЫКЛ",
+                            timeout = 1.5,
+                        })
+                    end,
+                })
+                self:openSubMenu("Автолистание и датчик снятия очков", sub)
             end,
         })
 
         table.insert(items, {
-            text = string.format("Межстрочный интервал: %d%%", cur_ls),
+            text = "Поля, интервал, строка статуса и оглавление...",
             callback = function()
-                local sub = {}
-                for _, pct in ipairs(LINE_SPACINGS) do
-                    local mark = (cur_ls == pct) and "[x] " or "[ ] "
-                    table.insert(sub, {
-                        text = mark .. tostring(pct) .. "%",
-                        callback = function() self:applyLineSpacing(pct) end,
-                    })
-                end
-                self:openSubMenu("Межстрочный интервал", sub)
-            end,
-        })
-
-        table.insert(items, {
-            text = "Оглавление книги",
-            callback = function()
-                self.ui:handleEvent(Event:new("ShowToc"))
+                local sub = {
+                    {
+                        text = "Центровка / поля под линзы...",
+                        callback = function()
+                            local msub = {}
+                            for _, p in ipairs(MARGIN_PRESETS) do
+                                table.insert(msub, {
+                                    text = p.text,
+                                    callback = function() self:applyMarginPreset(p.h, p.v) end,
+                                })
+                            end
+                            self:openSubMenu("Поля под линзы", msub)
+                        end,
+                    },
+                    {
+                        text = string.format("Межстрочный интервал: %d%%...", cur_ls),
+                        callback = function()
+                            local lsub = {}
+                            for _, pct in ipairs(LINE_SPACINGS) do
+                                local mark = (cur_ls == pct) and "[x] " or "[ ] "
+                                table.insert(lsub, {
+                                    text = mark .. tostring(pct) .. "%",
+                                    callback = function() self:applyLineSpacing(pct) end,
+                                })
+                            end
+                            self:openSubMenu("Межстрочный интервал", lsub)
+                        end,
+                    },
+                    {
+                        text = "Переключить строку статуса (часы / % / глава)",
+                        callback = function() self:toggleStatusBar() end,
+                    },
+                    {
+                        text = "Оглавление книги",
+                        callback = function() self.ui:handleEvent(Event:new("ShowToc")) end,
+                    },
+                    {
+                        text = "Синхронизация прогресса (KOSync)...",
+                        callback = function() self:openKosyncMenu() end,
+                    },
+                }
+                self:openSubMenu("Оформление, оглавление и синхронизация", sub)
             end,
         })
     end
 
     table.insert(items, {
-        text = "Мгновенный стук по дужкам (R вперёд / L назад): " .. (self.tap_enabled and "ВКЛ" or "ВЫКЛ"),
-        callback = function()
-            self.tap_enabled = not self.tap_enabled
-            self:persistSetting("xreal_tap_enabled", self.tap_enabled)
-            self:applyGestureConfig()
-            UIManager:show(InfoMessage:new{
-                text = self.tap_enabled and "Стук по дужкам: ВКЛ" or "Стук по дужкам: ВЫКЛ",
-                timeout = 1.3,
-            })
-        end,
-    })
-
-    table.insert(items, {
-        text = "Кивок головой (" .. (sens_names[self.head_sens] or "Средняя") .. "): " .. (self.head_enabled and "ВКЛ" or "ВЫКЛ"),
+        text = "Жесты: стук " .. (self.tap_enabled and "ВКЛ" or "ВЫКЛ")
+            .. " | кивок " .. (self.head_enabled and (sens_names[self.head_sens] or "Ср.") or "ВЫКЛ"),
         callback = function()
             local sub = {
                 {
-                    text = self.head_enabled and "Выключить кивок головой" or "Включить кивок головой",
+                    text = "Мгновенный стук по дужкам (R вперёд / L назад): " .. (self.tap_enabled and "ВКЛ" or "ВЫКЛ"),
+                    callback = function()
+                        self.tap_enabled = not self.tap_enabled
+                        self:persistSetting("xreal_tap_enabled", self.tap_enabled)
+                        self:applyGestureConfig()
+                    end,
+                },
+                {
+                    text = "Кивок головой (вправо / влево): " .. (self.head_enabled and "ВКЛ" or "ВЫКЛ"),
                     callback = function()
                         self.head_enabled = not self.head_enabled
                         self:persistSetting("xreal_head_enabled", self.head_enabled)
                         self:applyGestureConfig()
-                        UIManager:show(InfoMessage:new{
-                            text = self.head_enabled and "Кивок головой: ВКЛ" or "Кивок головой: ВЫКЛ",
-                            timeout = 1.3,
-                        })
                     end,
                 },
                 {
-                    text = (self.head_sens == 0 and "[x] " or "[ ] ") .. "Чувствительность: Низкая",
+                    text = (self.head_sens == 0 and "[x] " or "[ ] ") .. "Чувствительность кивка: Низкая",
                     callback = function()
                         self.head_sens = 0
                         self:persistSetting("xreal_head_sens", 0)
@@ -364,7 +537,7 @@ function XrealPlugin:showXrealMenu()
                     end,
                 },
                 {
-                    text = (self.head_sens == 1 and "[x] " or "[ ] ") .. "Чувствительность: Средняя",
+                    text = (self.head_sens == 1 and "[x] " or "[ ] ") .. "Чувствительность кивка: Средняя",
                     callback = function()
                         self.head_sens = 1
                         self:persistSetting("xreal_head_sens", 1)
@@ -372,7 +545,7 @@ function XrealPlugin:showXrealMenu()
                     end,
                 },
                 {
-                    text = (self.head_sens == 2 and "[x] " or "[ ] ") .. "Чувствительность: Высокая",
+                    text = (self.head_sens == 2 and "[x] " or "[ ] ") .. "Чувствительность кивка: Высокая",
                     callback = function()
                         self.head_sens = 2
                         self:persistSetting("xreal_head_sens", 2)
@@ -380,23 +553,13 @@ function XrealPlugin:showXrealMenu()
                     end,
                 },
             }
-            self:openSubMenu("Листание кивком головы", sub)
+            self:openSubMenu("Управление жестами без рук", sub)
         end,
     })
 
     table.insert(items, {
         text = "Выйти в лаунчер",
-        callback = function()
-            if self.ui and self.ui.document then
-                if self.ui.saveSettings then pcall(self.ui.saveSettings, self.ui) end
-                if self.ui.onClose then pcall(self.ui.onClose, self.ui) end
-            end
-            pcall(function() G_reader_settings:flush() end)
-            if Device.screen and Device.screen.close then
-                pcall(Device.screen.close, Device.screen)
-            end
-            ffi.C._exit(0)
-        end,
+        callback = function() self:cleanExit(0) end,
     })
 
     self:openSubMenu("XREAL KOReader  (+/− выбор, X ок, ALT назад)", items)
@@ -413,10 +576,54 @@ function XrealPlugin:schedulePoll()
     UIManager:scheduleIn(0.05, self.poll_task)
 end
 
+function XrealPlugin:scheduleAutoTurn()
+    if self.auto_task then
+        UIManager:unschedule(self.auto_task)
+    end
+    self.auto_task = function()
+        self:tickAutoTurn()
+        UIManager:scheduleIn(1.0, self.auto_task)
+    end
+    UIManager:scheduleIn(1.0, self.auto_task)
+end
+
+function XrealPlugin:tickAutoTurn()
+    if not self.auto_turn_sec or self.auto_turn_sec <= 0 then return end
+    if not self.ui or not self.ui.document then return end
+    -- Pause while a menu/dialog is open on top of the book
+    local stack = UIManager._window_stack
+    if not stack or stack[#stack].widget ~= self.ui then return end
+
+    -- Pause automatically when glasses are removed (/dev/cap_sensor)
+    if self.wear_pause and Device.screen and Device.screen.isWorn then
+        local worn = Device.screen:isWorn()
+        if worn == 0 then
+            self.last_worn = 0
+            return
+        elseif worn == 1 and self.last_worn == 0 then
+            self.last_worn = 1
+            -- Gently reset half the timer so user has time to refocus after putting glasses back on
+            if self.auto_turn_elapsed > math.floor(self.auto_turn_sec / 2) then
+                self.auto_turn_elapsed = math.floor(self.auto_turn_sec / 2)
+            end
+        end
+    end
+
+    self.auto_turn_elapsed = self.auto_turn_elapsed + 1
+    if self.auto_turn_elapsed >= self.auto_turn_sec then
+        self.auto_turn_elapsed = 0
+        UIManager:sendEvent(Event:new("GotoViewRel", 1))
+    end
+end
+
 function XrealPlugin:onCloseWidget()
     if self.poll_task then
         UIManager:unschedule(self.poll_task)
         self.poll_task = nil
+    end
+    if self.auto_task then
+        UIManager:unschedule(self.auto_task)
+        self.auto_task = nil
     end
 end
 
@@ -427,17 +634,19 @@ function XrealPlugin:pollGestures()
 
     if g == 1 or g == 5 then
         if self.ui and self.ui.document then
+            self.auto_turn_elapsed = 0
             UIManager:sendEvent(Event:new("GotoViewRel", 1))
         end
     elseif g == 2 or g == 6 then
         if self.ui and self.ui.document then
+            self.auto_turn_elapsed = 0
             UIManager:sendEvent(Event:new("GotoViewRel", -1))
         end
     elseif g == 3 then
         self:setFilter(self.filter_mode + 1, true)
     elseif g == 4 then
         self.head_enabled = not self.head_enabled
-        G_reader_settings:saveSetting("xreal_head_enabled", self.head_enabled)
+        self:persistSetting("xreal_head_enabled", self.head_enabled)
         self:applyGestureConfig()
         UIManager:show(InfoMessage:new{
             text = self.head_enabled and "Листание кивком головы: ВКЛ" or "Листание кивком головы: ВЫКЛ",

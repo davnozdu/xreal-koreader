@@ -24,19 +24,23 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 
+#define CAP_GET_STATE 0x80014901UL /* 1 = near/worn, 2 = far/removed */
+#define VIEW_CONF_PATH "/usrdata/opt/packages/koreader/xreal_view.conf"
+
 enum {
     OSD_WIDTH = 1920,
     OSD_HEIGHT = 1080,
-    /* Centered optical sweet-spot canvas inside 1920x1080 OLED frame
-     * (400 px pure-black border on left/right, 80 px top/bottom). */
-    VIEW_WIDTH = 1120,
-    VIEW_HEIGHT = 920,
-    VIEW_OFF_X = (OSD_WIDTH - VIEW_WIDTH) / 2,
-    VIEW_OFF_Y = (OSD_HEIGHT - VIEW_HEIGHT) / 2,
+    /* Mode 0: Centered book canvas (400 px black border L/R, 80 px T/B) */
+    VIEW_BOOK_W = 1120,
+    VIEW_BOOK_H = 920,
+    /* Mode 1: Wide 2-page spread / comics canvas (180 px L/R, 50 px T/B) */
+    VIEW_WIDE_W = 1560,
+    VIEW_WIDE_H = 980,
     OSD_FORMAT_ARGB = 11,
     OSD_FORMAT_RGB565 = 2,
     OSD_MAX_BUFFERS = 3,
@@ -111,6 +115,8 @@ static struct {
     uint8_t *shadow;
     uint16_t lut[65536];
     int filter_mode;
+    int view_mode;
+    int view_w, view_h, view_x, view_y;
     int width, height;
     int rgb565;
     uint32_t stride_bytes;
@@ -243,10 +249,47 @@ static void xreal_fb_cleanup(void) {
     g_fb.pool = -1;
 }
 
+static int load_view_mode(void) {
+    const char *env = getenv("XREAL_VIEW_MODE");
+    if (env && env[0] == '1') return 1;
+    FILE *f = fopen(VIEW_CONF_PATH, "r");
+    if (!f) return 0;
+    int m = 0;
+    if (fscanf(f, "%d", &m) != 1) m = 0;
+    fclose(f);
+    return (m == 1) ? 1 : 0;
+}
+
+int xreal_fb_get_view_mode(void) {
+    return g_fb.opened ? g_fb.view_mode : load_view_mode();
+}
+
+void xreal_fb_set_view_mode(int mode) {
+    mode = (mode == 1) ? 1 : 0;
+    FILE *f = fopen(VIEW_CONF_PATH, "w");
+    if (f) {
+        fprintf(f, "%d\n", mode);
+        fclose(f);
+    }
+}
+
+/* Returns 1 = worn, 0 = removed, -1 = sensor unavailable */
+int xreal_is_worn(void) {
+    int fd = open("/dev/cap_sensor", O_RDWR);
+    if (fd < 0) return -1;
+    uint8_t state = 0;
+    int rc = ioctl(fd, CAP_GET_STATE, &state);
+    close(fd);
+    if (rc != 0) return -1;
+    if (state == 1) return 1;
+    if (state == 2) return 0;
+    return -1;
+}
+
 int xreal_fb_open(int *out_w, int *out_h, int *out_stride, int *out_bpp) {
     if (g_fb.opened) {
-        if (out_w) *out_w = VIEW_WIDTH;
-        if (out_h) *out_h = VIEW_HEIGHT;
+        if (out_w) *out_w = g_fb.view_w;
+        if (out_h) *out_h = g_fb.view_h;
         if (out_stride) *out_stride = (int)g_fb.stride_bytes;
         if (out_bpp) *out_bpp = 2;
         return 0;
@@ -254,6 +297,11 @@ int xreal_fb_open(int *out_w, int *out_h, int *out_stride, int *out_bpp) {
 
     memset(&g_fb, 0, sizeof(g_fb));
     g_fb.pool = -1;
+    g_fb.view_mode = load_view_mode();
+    g_fb.view_w = g_fb.view_mode ? VIEW_WIDE_W : VIEW_BOOK_W;
+    g_fb.view_h = g_fb.view_mode ? VIEW_WIDE_H : VIEW_BOOK_H;
+    g_fb.view_x = (OSD_WIDTH - g_fb.view_w) / 2;
+    g_fb.view_y = (OSD_HEIGHT - g_fb.view_h) / 2;
     build_lut(FILTER_OLED_NIGHT);
 
     void *lib = dlopen("/lib/libdisplayservice.so", RTLD_NOW | RTLD_GLOBAL);
@@ -290,11 +338,11 @@ int xreal_fb_open(int *out_w, int *out_h, int *out_stride, int *out_bpp) {
     g_fb.rgb565 = can_vo_scale ? 1 : 0;
     uint32_t format = g_fb.rgb565 ? OSD_FORMAT_RGB565 : OSD_FORMAT_ARGB;
     uint32_t bpp = g_fb.rgb565 ? 2u : 4u;
-    g_fb.stride_bytes = (uint32_t)VIEW_WIDTH * 2u;
+    g_fb.stride_bytes = (uint32_t)g_fb.view_w * 2u;
     g_fb.frame_bytes = (uint32_t)g_fb.width * (uint32_t)g_fb.height * bpp;
     g_fb.num_buffers = g_fb.rgb565 ? OSD_MAX_BUFFERS : 2;
 
-    g_fb.shadow = (uint8_t *)calloc(1, (size_t)g_fb.stride_bytes * (size_t)VIEW_HEIGHT);
+    g_fb.shadow = (uint8_t *)calloc(1, (size_t)g_fb.stride_bytes * (size_t)g_fb.view_h);
     if (!g_fb.shadow) {
         fprintf(stderr, "xreal_fb: out of memory for shadow buffer\n");
         return -1;
@@ -391,8 +439,8 @@ int xreal_fb_open(int *out_w, int *out_h, int *out_stride, int *out_bpp) {
     }
 
     g_fb.opened = 1;
-    if (out_w) *out_w = VIEW_WIDTH;
-    if (out_h) *out_h = VIEW_HEIGHT;
+    if (out_w) *out_w = g_fb.view_w;
+    if (out_h) *out_h = g_fb.view_h;
     if (out_stride) *out_stride = (int)g_fb.stride_bytes;
     if (out_bpp) *out_bpp = 2;
     return 0;
@@ -419,22 +467,25 @@ int xreal_fb_present(void) {
     const uint16_t *lut = g_fb.lut;
     size_t n = (size_t)g_fb.width * (size_t)g_fb.height;
 
+    const int vw = g_fb.view_w, vh = g_fb.view_h;
+    const int vx = g_fb.view_x, vy = g_fb.view_y;
+
     if (g_fb.rgb565) {
         uint16_t *dst16 = (uint16_t *)dst32;
         memset(dst16, 0, g_fb.frame_bytes);
-        for (int y = 0; y < VIEW_HEIGHT; y++) {
-            const uint16_t *srow = src + (size_t)y * VIEW_WIDTH;
-            uint16_t *drow = dst16 + (size_t)(y + VIEW_OFF_Y) * OSD_WIDTH + VIEW_OFF_X;
-            for (int x = 0; x < VIEW_WIDTH; x++) {
+        for (int y = 0; y < vh; y++) {
+            const uint16_t *srow = src + (size_t)y * vw;
+            uint16_t *drow = dst16 + (size_t)(y + vy) * OSD_WIDTH + vx;
+            for (int x = 0; x < vw; x++) {
                 drow[x] = lut[srow[x]];
             }
         }
     } else {
         for (size_t i = 0; i < n; i++) dst32[i] = 0xff000000u;
-        for (int y = 0; y < VIEW_HEIGHT; y++) {
-            const uint16_t *srow = src + (size_t)y * VIEW_WIDTH;
-            uint32_t *drow = dst32 + (size_t)(y + VIEW_OFF_Y) * OSD_WIDTH + VIEW_OFF_X;
-            for (int x = 0; x < VIEW_WIDTH; x++) {
+        for (int y = 0; y < vh; y++) {
+            const uint16_t *srow = src + (size_t)y * vw;
+            uint32_t *drow = dst32 + (size_t)(y + vy) * OSD_WIDTH + vx;
+            for (int x = 0; x < vw; x++) {
                 uint16_t p = lut[srow[x]];
                 uint32_t r = ((p >> 11) & 0x1fu) * 255u / 31u;
                 uint32_t g = ((p >> 5) & 0x3fu) * 255u / 63u;

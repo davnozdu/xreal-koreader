@@ -8,6 +8,9 @@ int xreal_fb_present(void);
 void xreal_fb_close(void);
 void xreal_fb_set_filter(int mode);
 int xreal_fb_get_filter(void);
+int xreal_fb_get_view_mode(void);
+void xreal_fb_set_view_mode(int mode);
+int xreal_is_worn(void);
 void xreal_pose_config(int tap_enabled, int head_enabled, int head_sensitivity);
 int xreal_pose_poll(void);
 ]]
@@ -54,6 +57,18 @@ end
 
 function framebuffer:getColorFilter()
     return tonumber(xreal_fb.xreal_fb_get_filter())
+end
+
+function framebuffer:getViewMode()
+    return tonumber(xreal_fb.xreal_fb_get_view_mode())
+end
+
+function framebuffer:setViewMode(mode)
+    xreal_fb.xreal_fb_set_view_mode(mode)
+end
+
+function framebuffer:isWorn()
+    return tonumber(xreal_fb.xreal_is_worn())
 end
 
 function framebuffer:configGestures(tap_enabled, head_enabled, head_sensitivity)
