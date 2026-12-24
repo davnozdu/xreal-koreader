@@ -351,6 +351,10 @@ function CreDocument:close()
             self.buffer:free()
             self.buffer = nil
         end
+        if self.spare_buffer then
+            self.spare_buffer:free()
+            self.spare_buffer = nil
+        end
 
         -- Only exists if the call cache is enabled
         --[[
@@ -852,7 +856,7 @@ function CreDocument:drawCurrentView(target, x, y, rect, pos)
 
     --local start_time = time.now()
     self._drawn_images_count, self._drawn_images_surface_ratio =
-        self._document:drawCurrentPage(self.buffer, self.render_color, Screen.night_mode and self._nightmode_images, self._smooth_scaling, Screen.sw_dithering)
+        self._document:drawCurrentPage(self.buffer, self.render_color, (Screen.night_mode or Screen.filter_inverts) and self._nightmode_images, self._smooth_scaling, Screen.sw_dithering)
     --local end_time = time.now()
     --print(string.format("CreDocument:drawCurrentView: Rendering took %9.3f ms", time.to_ms(end_time - start_time))
 
@@ -1671,6 +1675,12 @@ function CreDocument:register(registry)
     registry:addProvider("py", "text/x-python", self, 90)
 end
 
+-- Draws a page into the spare buffer while the user reads the current one, so that turning
+-- to it is only a copy. The current page and its buffer stay as they are.
+-- Needs the call cache (replaced in setupCallCache): without it nothing tells us when
+-- the drawing became stale.
+function CreDocument:prerenderPage(page, rect) end
+
 -- no-op that will be wrapped by setupCallCache
 function CreDocument:resetCallCache() end
 
@@ -1992,6 +2002,7 @@ function CreDocument:setupCallCache()
                 self[name] = function(...)
                     if do_log then logger.dbg("callCache:", name, "resetting buffer") end
                     self._callCacheSet("current_buffer_tag", nil)
+                    self._callCacheSet("spare_buffer_tag", nil)
                     return func(...)
                 end
             elseif set_tag then
@@ -2074,6 +2085,13 @@ function CreDocument:setupCallCache()
             do_draw = true
         end
         local starttime = now()
+        if do_draw and this.spare_buffer and this._callCacheGet("spare_buffer_tag") == current_tag
+                and this.spare_buffer.w == rect.w and this.spare_buffer.h == rect.h then
+            this.buffer, this.spare_buffer = this.spare_buffer, this.buffer
+            this._callCacheSet("spare_buffer_tag", nil)
+            this._callCacheSet("current_buffer_tag", current_tag)
+            do_draw = false
+        end
         if do_draw then
             if do_log then logger.dbg("callCache: ########## drawCurrentView: full draw") end
             CreDocument.drawCurrentView(this, target, x, y, rect, pos)
@@ -2084,6 +2102,34 @@ function CreDocument:setupCallCache()
             target:blitFrom(this.buffer, x, y, 0, 0, rect.w, rect.h)
             addStatHit("drawCurrentView", starttime)
         end
+    end
+    self.prerenderPage = function(this, page, rect)
+        local current_page = this:getCurrentPage()
+        local current_tag = this._callCacheGetCurrentTag()
+        local rerenderings = this:getPartialRerenderingsCount()
+        if not this.buffer or this._callCacheGet("current_buffer_tag") ~= current_tag
+                or page == current_page or page < 1 or page > this:getPageCount() then
+            return false
+        end
+        this:gotoPage(page)
+        local tag = this._callCacheGetCurrentTag()
+        if this._callCacheGet("spare_buffer_tag") ~= tag then
+            this._callCacheSet("spare_buffer_tag", nil)
+            local buffer_on_screen, images, ratio = this.buffer, this._drawn_images_count, this._drawn_images_surface_ratio
+            this.buffer = this.spare_buffer
+            if not this._null_target then
+                -- drawCurrentView() ends with a blit: give it nowhere to go
+                this._null_target = { blitFrom = function() end }
+            end
+            CreDocument.drawCurrentView(this, this._null_target, 0, 0, rect)
+            this.spare_buffer, this.buffer = this.buffer, buffer_on_screen
+            this._drawn_images_count, this._drawn_images_surface_ratio = images, ratio
+            if this:getPartialRerenderingsCount() == rerenderings then
+                this._callCacheSet("spare_buffer_tag", tag)
+            end
+        end
+        this:gotoPage(current_page)
+        return true
     end
     -- Dump statistics on close
     if do_stats then

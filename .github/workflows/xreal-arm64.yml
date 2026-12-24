@@ -2,12 +2,12 @@ name: build-xreal-arm64
 
 on:
   push:
-    branches: ['master', 'main']
+    branches: ['master', 'main', 'fix/**']
     tags: ['v*']
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -120,9 +120,12 @@ jobs:
           test -n "$KO_DIR"
           echo "KO_DIR=$KO_DIR" >> "$GITHUB_ENV"
 
-          aarch64-linux-gnu-gcc -O2 -fPIC -shared -Wall -Wextra \
+          gcc -O2 -Wall -Wextra -Werror -o /tmp/fb_test platform/xreal/tests/fb_test.c -ldl -lm -lpthread
+          /tmp/fb_test
+
+          aarch64-linux-gnu-gcc -O3 -mcpu=cortex-a53 -fPIC -shared -Wall -Wextra -Werror \
             -o "${KO_DIR}/libs/libxreal_ko_fb.so" \
-            platform/xreal/xreal_fb.c -ldl -lm
+            platform/xreal/xreal_fb.c -ldl -lm -lpthread
           aarch64-linux-gnu-strip --strip-unneeded "${KO_DIR}/libs/libxreal_ko_fb.so"
 
       - name: Assemble XREAL One Pro package & verify ABI
@@ -142,7 +145,6 @@ jobs:
           install -m 755 platform/xreal/koreader.sh "$PKG_DIR/koreader.sh"
           install -m 755 platform/xreal/install.sh "$PKG_DIR/install.sh"
           install -m 644 platform/xreal/app.conf "$PKG_DIR/app.conf"
-          install -m 644 platform/xreal/defaults.persistent.lua "$PKG_DIR/defaults.persistent.lua"
 
           # Verify architecture and glibc <= 2.25 compatibility
           file "$PKG_DIR/luajit" "$PKG_DIR/libs/libxreal_ko_fb.so"
@@ -174,9 +176,45 @@ jobs:
             dist/xreal-koreader-arm64.tar.gz
             dist/SHA256SUMS.txt
 
-      - name: Create GitHub Release on tag
-        uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
+  test:
+    name: Press the buttons (aarch64, no glasses)
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xreal-koreader-arm64
+          path: dl
+      - name: Run the scenarios
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil gcc
+          tar -xzf dl/xreal-koreader-arm64.tar.gz -C "$RUNNER_TEMP"
+          sudo mkdir -p /usrdata/opt/packages/koreader && sudo chown "$USER" /usrdata/opt/packages/koreader
+          platform/xreal/tests/run.sh "$RUNNER_TEMP/xreal-koreader" "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-pictures
+          path: ${{ runner.temp }}/out
+
+  release:
+    name: Release on tag
+    needs: [build, test]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: xreal-koreader-arm64
+          path: dist
+      - uses: softprops/action-gh-release@v2
         with:
           fail_on_unmatched_files: true
           files: |

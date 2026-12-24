@@ -1,5 +1,8 @@
 local Generic = require("device/generic/device")
+local ffi = require("ffi")
 local logger = require("logger")
+
+ffi.cdef[[ void _exit(int status); ]]
 
 local function yes() return true end
 local function no() return false end
@@ -64,10 +67,14 @@ function Xreal:init()
     Generic.init(self)
 end
 
-function Xreal:exitOrRestart(callback)
-    if callback then
-        callback()
-    end
+-- The vendor display library can hang in its exit destructors, so never reach them:
+-- everything is saved and closed at this point.
+function Xreal:exit()
+    local UIManager = require("ui/uimanager")
+    Generic.exit(self)
+    io.stdout:flush()
+    io.stderr:flush()
+    ffi.C._exit(tonumber(UIManager._exit_code) or 0)
 end
 
 return Xreal
