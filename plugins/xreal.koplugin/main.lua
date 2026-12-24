@@ -33,10 +33,10 @@ local FILTER_NAMES = {
 }
 
 local MARGIN_PRESETS = {
-    { text = "Центр — узкий (поля 320×100 px)",      h = 320, v = 100 },
-    { text = "Центр — комфорт (поля 260×90 px)",     h = 260, v = 90  },
-    { text = "Широкий (поля 160×60 px)",             h = 160, v = 60  },
-    { text = "Для комиксов / PDF (поля 40×20 px)",   h = 40,  v = 20  },
+    { text = "Узкая колонка (поля 140×60 px)",         h = 140, v = 60 },
+    { text = "Комфорт по центру (поля 80×40 px)",      h = 80,  v = 40 },
+    { text = "Широкая колонка (поля 40×25 px)",        h = 40,  v = 25 },
+    { text = "Комиксы / PDF (поля 10×10 px)",          h = 10,  v = 10 },
 }
 
 local FONT_SIZES = { 20, 24, 28, 32, 36, 42 }
@@ -181,8 +181,8 @@ function XrealPlugin:openSubMenu(title, items)
         item_table = items,
         is_borderless = false,
         is_popout = true,
-        width = 1100,
-        height = 820,
+        width = 960,
+        height = 780,
         single_line = true,
         items_per_page = 10,
         onMenuSelect = function(_, item)

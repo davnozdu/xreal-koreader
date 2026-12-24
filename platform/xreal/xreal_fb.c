@@ -31,6 +31,12 @@
 enum {
     OSD_WIDTH = 1920,
     OSD_HEIGHT = 1080,
+    /* Centered optical sweet-spot canvas inside 1920x1080 OLED frame
+     * (400 px pure-black border on left/right, 80 px top/bottom). */
+    VIEW_WIDTH = 1120,
+    VIEW_HEIGHT = 920,
+    VIEW_OFF_X = (OSD_WIDTH - VIEW_WIDTH) / 2,
+    VIEW_OFF_Y = (OSD_HEIGHT - VIEW_HEIGHT) / 2,
     OSD_FORMAT_ARGB = 11,
     OSD_FORMAT_RGB565 = 2,
     OSD_MAX_BUFFERS = 3,
@@ -237,8 +243,8 @@ static void xreal_fb_cleanup(void) {
 
 int xreal_fb_open(int *out_w, int *out_h, int *out_stride, int *out_bpp) {
     if (g_fb.opened) {
-        if (out_w) *out_w = g_fb.width;
-        if (out_h) *out_h = g_fb.height;
+        if (out_w) *out_w = VIEW_WIDTH;
+        if (out_h) *out_h = VIEW_HEIGHT;
         if (out_stride) *out_stride = (int)g_fb.stride_bytes;
         if (out_bpp) *out_bpp = 2;
         return 0;
@@ -282,11 +288,11 @@ int xreal_fb_open(int *out_w, int *out_h, int *out_stride, int *out_bpp) {
     g_fb.rgb565 = can_vo_scale ? 1 : 0;
     uint32_t format = g_fb.rgb565 ? OSD_FORMAT_RGB565 : OSD_FORMAT_ARGB;
     uint32_t bpp = g_fb.rgb565 ? 2u : 4u;
-    g_fb.stride_bytes = (uint32_t)g_fb.width * 2u;
+    g_fb.stride_bytes = (uint32_t)VIEW_WIDTH * 2u;
     g_fb.frame_bytes = (uint32_t)g_fb.width * (uint32_t)g_fb.height * bpp;
     g_fb.num_buffers = g_fb.rgb565 ? OSD_MAX_BUFFERS : 2;
 
-    g_fb.shadow = (uint8_t *)calloc(1, (size_t)g_fb.stride_bytes * (size_t)g_fb.height);
+    g_fb.shadow = (uint8_t *)calloc(1, (size_t)g_fb.stride_bytes * (size_t)VIEW_HEIGHT);
     if (!g_fb.shadow) {
         fprintf(stderr, "xreal_fb: out of memory for shadow buffer\n");
         return -1;
@@ -383,8 +389,8 @@ int xreal_fb_open(int *out_w, int *out_h, int *out_stride, int *out_bpp) {
     }
 
     g_fb.opened = 1;
-    if (out_w) *out_w = g_fb.width;
-    if (out_h) *out_h = g_fb.height;
+    if (out_w) *out_w = VIEW_WIDTH;
+    if (out_h) *out_h = VIEW_HEIGHT;
     if (out_stride) *out_stride = (int)g_fb.stride_bytes;
     if (out_bpp) *out_bpp = 2;
     return 0;
@@ -413,16 +419,26 @@ int xreal_fb_present(void) {
 
     if (g_fb.rgb565) {
         uint16_t *dst16 = (uint16_t *)dst32;
-        for (size_t i = 0; i < n; i++) {
-            dst16[i] = lut[src[i]];
+        memset(dst16, 0, g_fb.frame_bytes);
+        for (int y = 0; y < VIEW_HEIGHT; y++) {
+            const uint16_t *srow = src + (size_t)y * VIEW_WIDTH;
+            uint16_t *drow = dst16 + (size_t)(y + VIEW_OFF_Y) * OSD_WIDTH + VIEW_OFF_X;
+            for (int x = 0; x < VIEW_WIDTH; x++) {
+                drow[x] = lut[srow[x]];
+            }
         }
     } else {
-        for (size_t i = 0; i < n; i++) {
-            uint16_t p = lut[src[i]];
-            uint32_t r = ((p >> 11) & 0x1fu) * 255u / 31u;
-            uint32_t g = ((p >> 5) & 0x3fu) * 255u / 63u;
-            uint32_t b = (p & 0x1fu) * 255u / 31u;
-            dst32[i] = 0xff000000u | (r << 16) | (g << 8) | b;
+        for (size_t i = 0; i < n; i++) dst32[i] = 0xff000000u;
+        for (int y = 0; y < VIEW_HEIGHT; y++) {
+            const uint16_t *srow = src + (size_t)y * VIEW_WIDTH;
+            uint32_t *drow = dst32 + (size_t)(y + VIEW_OFF_Y) * OSD_WIDTH + VIEW_OFF_X;
+            for (int x = 0; x < VIEW_WIDTH; x++) {
+                uint16_t p = lut[srow[x]];
+                uint32_t r = ((p >> 11) & 0x1fu) * 255u / 31u;
+                uint32_t g = ((p >> 5) & 0x3fu) * 255u / 63u;
+                uint32_t b = (p & 0x1fu) * 255u / 31u;
+                drow[x] = 0xff000000u | (r << 16) | (g << 8) | b;
+            }
         }
     }
 

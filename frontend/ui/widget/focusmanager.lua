@@ -54,11 +54,20 @@ local function populateEventMappings()
 
     if Device:hasDPad() then
         local event_keys = {}
-        -- these will all generate the same event, just with different arguments
-        table.insert(event_keys, { "FocusUp",    { { "Up" },    event = "FocusMove", args = {0, -1} } })
-        table.insert(event_keys, { "FocusRight", { { "Right" }, event = "FocusMove", args = {1,  0} } })
-        table.insert(event_keys, { "FocusDown",  { { "Down" },  event = "FocusMove", args = {0,  1} } })
-        table.insert(event_keys, { "Press",      { { "Press" }, event = "Press" } })
+        -- On 4-button XREAL glasses (no Left/Right), Up/Down step linearly through
+        -- every button in every row/column so no dialog/menu button is ever unreachable.
+        if Device.isXreal and Device:isXreal() then
+            table.insert(event_keys, { "FocusUp",    { { "Up" },    event = "FocusPrevious" } })
+            table.insert(event_keys, { "FocusRight", { { "Right" }, event = "FocusMove", args = {1,  0} } })
+            table.insert(event_keys, { "FocusDown",  { { "Down" },  event = "FocusNext" } })
+            table.insert(event_keys, { "Press",      { { "Press" }, event = "Press" } })
+        else
+            -- these will all generate the same event, just with different arguments
+            table.insert(event_keys, { "FocusUp",    { { "Up" },    event = "FocusMove", args = {0, -1} } })
+            table.insert(event_keys, { "FocusRight", { { "Right" }, event = "FocusMove", args = {1,  0} } })
+            table.insert(event_keys, { "FocusDown",  { { "Down" },  event = "FocusMove", args = {0,  1} } })
+            table.insert(event_keys, { "Press",      { { "Press" }, event = "Press" } })
+        end
         local FEW_KEYS_END_INDEX = #event_keys -- Few keys device: only setup up, down, right and press
 
         table.insert(event_keys, { "FocusLeft",  { { "Left" },  event = "FocusMove", args = {-1, 0} } })
@@ -247,6 +256,13 @@ function FocusManager:onFocusNext()
     end
     local x, y = self.selected.x, self.selected.y
     local row = self.layout[y]
+    if Device.isXreal and Device:isXreal() then
+        if row and row[x + 1] then
+            return self:onFocusMove({1, 0})
+        end
+        local next_y = (y < #self.layout) and (y + 1) or 1
+        return self:moveFocusTo(1, next_y)
+    end
     local dx, dy = 1, 0
     if not row[x + dx] then -- beyond end of column, go to next row
         dx, dy = 0, 1
@@ -261,6 +277,15 @@ function FocusManager:onFocusPrevious()
     end
     local x, y = self.selected.x, self.selected.y
     local row = self.layout[y]
+    if Device.isXreal and Device:isXreal() then
+        if row and x > 1 and row[x - 1] then
+            return self:onFocusMove({-1, 0})
+        end
+        local prev_y = (y > 1) and (y - 1) or #self.layout
+        local prev_row = self.layout[prev_y]
+        local last_x = (prev_row and #prev_row > 0) and #prev_row or 1
+        return self:moveFocusTo(last_x, prev_y)
+    end
     local dx, dy = -1, 0
     if not row[x + dx] then -- beyond start of column, go to previous row
         dx, dy = 0, -1
