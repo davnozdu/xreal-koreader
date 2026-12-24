@@ -260,8 +260,19 @@ function FocusManager:onFocusNext()
         if row and row[x + 1] then
             return self:moveFocusTo(x + 1, y, FocusManager.FORCED_FOCUS)
         end
-        local next_y = (y < #self.layout) and (y + 1) or 1
-        return self:moveFocusTo(1, next_y, FocusManager.FORCED_FOCUS)
+        if y < #self.layout then
+            return self:moveFocusTo(1, y + 1, FocusManager.FORCED_FOCUS)
+        end
+        -- At bottom of a multi-page Menu / FileChooser: flip to next page automatically
+        if self.page_num and self.page_num > 1 and self.onNextPage then
+            if self.page and self.page < self.page_num then
+                self:onNextPage()
+            elseif self.onGotoPage then
+                self:onGotoPage(1)
+            end
+            return self:moveFocusTo(1, 1, FocusManager.FORCED_FOCUS)
+        end
+        return self:moveFocusTo(1, 1, FocusManager.FORCED_FOCUS)
     end
     local dx, dy = 1, 0
     if not row[x + dx] then -- beyond end of column, go to next row
@@ -281,10 +292,27 @@ function FocusManager:onFocusPrevious()
         if row and x > 1 and row[x - 1] then
             return self:moveFocusTo(x - 1, y, FocusManager.FORCED_FOCUS)
         end
-        local prev_y = (y > 1) and (y - 1) or #self.layout
-        local prev_row = self.layout[prev_y]
-        local last_x = (prev_row and #prev_row > 0) and #prev_row or 1
-        return self:moveFocusTo(last_x, prev_y, FocusManager.FORCED_FOCUS)
+        if y > 1 then
+            local prev_row = self.layout[y - 1]
+            local last_x = (prev_row and #prev_row > 0) and #prev_row or 1
+            return self:moveFocusTo(last_x, y - 1, FocusManager.FORCED_FOCUS)
+        end
+        -- At top of a multi-page Menu / FileChooser: flip to previous page automatically
+        if self.page_num and self.page_num > 1 and self.onPrevPage then
+            if self.page and self.page > 1 then
+                self:onPrevPage()
+            elseif self.onGotoPage then
+                self:onGotoPage(self.page_num)
+            end
+            local last_y = #self.layout
+            local last_row = self.layout[last_y]
+            local last_x = (last_row and #last_row > 0) and #last_row or 1
+            return self:moveFocusTo(last_x, last_y, FocusManager.FORCED_FOCUS)
+        end
+        local last_y = #self.layout
+        local last_row = self.layout[last_y]
+        local last_x = (last_row and #last_row > 0) and #last_row or 1
+        return self:moveFocusTo(last_x, last_y, FocusManager.FORCED_FOCUS)
     end
     local dx, dy = -1, 0
     if not row[x + dx] then -- beyond start of column, go to previous row

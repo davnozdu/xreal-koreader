@@ -98,9 +98,6 @@ function XrealPlugin:init()
         self.key_events.XrealMenuBack = { { "Back" }, event = "XrealShowMenu" }
     end
 
-    -- Put our plugin first in UI dispatch order so our key bindings always win
-    table.insert(self.ui, 1, self)
-
     self:schedulePoll()
 
     -- Show a short controls hint once per session when opening the first book
@@ -186,7 +183,7 @@ function XrealPlugin:openSubMenu(title, items)
         width = 1040,
         height = 840,
         single_line = true,
-        items_per_page = 8,
+        items_per_page = 12,
         onMenuSelect = function(_, item)
             if item and item.callback then
                 UIManager:close(m)
