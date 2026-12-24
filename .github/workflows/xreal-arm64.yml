@@ -1,0 +1,143 @@
+name: build-xreal-arm64
+
+on:
+  push:
+    branches: ['master', 'main']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: KOReader for XREAL One Pro (aarch64 / glibc 2.25)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Checkout required submodules
+        run: |
+          git submodule update --init --depth 1 --jobs 4 base resources/fonts l10n
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            autoconf automake bison build-essential ccache chrpath cmake curl \
+            file flex gettext gperf libtool libtool-bin meson nasm ninja-build \
+            patchelf pkg-config python3 python3-pip rsync unzip wget yasm zip
+
+      - name: Setup Linaro GCC 7.5 (aarch64-linux-gnu / glibc 2.25)
+        run: |
+          set -euo pipefail
+          TC_NAME="gcc-linaro-7.5.0-2019.12-x86_64_aarch64-linux-gnu"
+          TC_URL="https://releases.linaro.org/components/toolchain/binaries/7.5-2019.12/aarch64-linux-gnu/${TC_NAME}.tar.xz"
+          curl -fsSL "$TC_URL" -o "/tmp/${TC_NAME}.tar.xz"
+          sudo mkdir -p /opt/linaro
+          sudo tar -xJf "/tmp/${TC_NAME}.tar.xz" -C /opt/linaro
+          rm -f "/tmp/${TC_NAME}.tar.xz"
+
+          # GCC 7.5 does not support -ffile-prefix-map (added in GCC 8); rewrite to -fdebug-prefix-map.
+          sudo mkdir -p /opt/xreal-tc/bin
+          for tool in gcc g++ cpp; do
+            cat <<EOF | sudo tee "/opt/xreal-tc/bin/aarch64-linux-gnu-${tool}" >/dev/null
+          #!/usr/bin/env bash
+          args=()
+          for a in "\$@"; do
+            if [[ "\$a" == -ffile-prefix-map=* ]]; then
+              args+=("-fdebug-prefix-map=\${a#-ffile-prefix-map=}")
+            else
+              args+=("\$a")
+            fi
+          done
+          exec "/opt/linaro/${TC_NAME}/bin/aarch64-linux-gnu-${tool}" "\${args[@]}"
+          EOF
+            sudo chmod +x "/opt/xreal-tc/bin/aarch64-linux-gnu-${tool}"
+          done
+
+          echo "/opt/xreal-tc/bin" >> "$GITHUB_PATH"
+          echo "/opt/linaro/${TC_NAME}/bin" >> "$GITHUB_PATH"
+          "/opt/xreal-tc/bin/aarch64-linux-gnu-gcc" --version | head -n 2
+
+      - name: Build KOReader (aarch64 / glibc 2.25)
+        env:
+          TARGET: remarkable-aarch64
+          CHOST: aarch64-linux-gnu
+          PARALLEL_JOBS: 4
+        run: |
+          make TARGET=remarkable-aarch64 CHOST=aarch64-linux-gnu PARALLEL_JOBS=4 update-prepare
+
+      - name: Build XREAL One Pro OSD framebuffer bridge (libxreal_ko_fb.so)
+        run: |
+          set -euo pipefail
+          KO_DIR=$(find . -maxdepth 3 -type d -name koreader -path './koreader-remarkable-aarch64-*/*' | head -n 1)
+          test -n "$KO_DIR"
+          echo "KO_DIR=$KO_DIR" >> "$GITHUB_ENV"
+
+          aarch64-linux-gnu-gcc -O2 -fPIC -shared -Wall -Wextra \
+            -o "${KO_DIR}/libs/libxreal_ko_fb.so" \
+            platform/xreal/xreal_fb.c -ldl
+          aarch64-linux-gnu-strip --strip-unneeded "${KO_DIR}/libs/libxreal_ko_fb.so"
+
+      - name: Assemble XREAL One Pro package & verify ABI
+        run: |
+          set -euo pipefail
+          PKG_DIR="dist/xreal-koreader"
+          rm -rf dist
+          mkdir -p "$PKG_DIR"
+          cp -aL "${KO_DIR}/." "$PKG_DIR/"
+
+          # Remove reMarkable-specific helpers and add XREAL One Pro scripts
+          rm -f "$PKG_DIR/qtfb_keep_alive.lua" \
+                "$PKG_DIR/external.manifest.json" \
+                "$PKG_DIR/external.manifest.shim.json" \
+                "$PKG_DIR/README_remarkable.md"
+
+          install -m 755 platform/xreal/koreader.sh "$PKG_DIR/koreader.sh"
+          install -m 755 platform/xreal/install.sh "$PKG_DIR/install.sh"
+          install -m 644 platform/xreal/app.conf "$PKG_DIR/app.conf"
+
+          # Verify architecture and glibc <= 2.25 compatibility
+          file "$PKG_DIR/luajit" "$PKG_DIR/libs/libxreal_ko_fb.so"
+          file "$PKG_DIR/luajit" | grep -q "ARM aarch64"
+          file "$PKG_DIR/libs/libxreal_ko_fb.so" | grep -q "ARM aarch64"
+
+          echo "=== Checking max GLIBC symbol versions ==="
+          bad=0
+          for bin in "$PKG_DIR/luajit" "$PKG_DIR"/libs/*.so*; do
+            [ -f "$bin" ] || continue
+            file "$bin" | grep -q "ELF" || continue
+            high=$(readelf -V "$bin" 2>/dev/null | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | awk -F'[_.]' '$2>2 || ($2==2 && $3>25)' || true)
+            if [ -n "$high" ]; then
+              echo "ERROR: $bin requires newer GLIBC: $high"
+              bad=1
+            fi
+          done
+          test "$bad" -eq 0
+
+          tar -czf dist/xreal-koreader-arm64.tar.gz -C dist xreal-koreader
+          (cd dist && sha256sum xreal-koreader-arm64.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          ls -lh dist/xreal-koreader-arm64.tar.gz
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xreal-koreader-arm64
+          path: |
+            dist/xreal-koreader-arm64.tar.gz
+            dist/SHA256SUMS.txt
+
+      - name: Create GitHub Release on tag
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          fail_on_unmatched_files: true
+          files: |
+            dist/xreal-koreader-arm64.tar.gz
+            dist/SHA256SUMS.txt

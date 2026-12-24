@@ -6,11 +6,7 @@ permissions:
   contents: read
 
 on:
-  push:
-    # NOTE: ignore tags.
-    branches:
-      - "*"
-  pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

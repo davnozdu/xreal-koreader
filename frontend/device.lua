@@ -1,7 +1,25 @@
 local util = require("ffi/util")
 local Version = require("version")
 
+local function isXrealDevice()
+    if os.getenv("XREAL_DEVICE") == "1" then
+        return true
+    end
+    local f = io.open("/sys/firmware/devicetree/base/compatible", "rb")
+    if f then
+        local data = f:read("*a") or ""
+        f:close()
+        if data:find("artosyn,kuiper", 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
 local function probeDevice()
+    if isXrealDevice() then
+        return require("device/xreal/device")
+    end
     local platform = Version:getCurrentPlatform()
     if platform then
         if platform:sub(1, #"android") == "android" then
