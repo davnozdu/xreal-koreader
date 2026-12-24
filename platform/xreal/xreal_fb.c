@@ -16,6 +16,9 @@
  *   - optional head flick: a quick turn AND return, so looking aside does nothing
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE /* RTLD_DEFAULT */
+#endif
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
