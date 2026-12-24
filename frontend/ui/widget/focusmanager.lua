@@ -258,10 +258,10 @@ function FocusManager:onFocusNext()
     local row = self.layout[y]
     if Device.isXreal and Device:isXreal() then
         if row and row[x + 1] then
-            return self:onFocusMove({1, 0})
+            return self:moveFocusTo(x + 1, y, FocusManager.FORCED_FOCUS)
         end
         local next_y = (y < #self.layout) and (y + 1) or 1
-        return self:moveFocusTo(1, next_y)
+        return self:moveFocusTo(1, next_y, FocusManager.FORCED_FOCUS)
     end
     local dx, dy = 1, 0
     if not row[x + dx] then -- beyond end of column, go to next row
@@ -279,12 +279,12 @@ function FocusManager:onFocusPrevious()
     local row = self.layout[y]
     if Device.isXreal and Device:isXreal() then
         if row and x > 1 and row[x - 1] then
-            return self:onFocusMove({-1, 0})
+            return self:moveFocusTo(x - 1, y, FocusManager.FORCED_FOCUS)
         end
         local prev_y = (y > 1) and (y - 1) or #self.layout
         local prev_row = self.layout[prev_y]
         local last_x = (prev_row and #prev_row > 0) and #prev_row or 1
-        return self:moveFocusTo(last_x, prev_y)
+        return self:moveFocusTo(last_x, prev_y, FocusManager.FORCED_FOCUS)
     end
     local dx, dy = -1, 0
     if not row[x + dx] then -- beyond start of column, go to previous row

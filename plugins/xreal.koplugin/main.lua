@@ -62,6 +62,8 @@ function XrealPlugin:init()
     end
     self.head_enabled = G_reader_settings:isTrue("xreal_head_enabled")
     self.head_sens = G_reader_settings:readSetting("xreal_head_sens") or 1
+    -- Disable KOReader's touch-oriented exit confirmation popup; use our XREAL menu to exit cleanly
+    G_reader_settings:saveSetting("back_to_exit", "disable")
 
     self:applyGestureConfig()
 
@@ -181,10 +183,10 @@ function XrealPlugin:openSubMenu(title, items)
         item_table = items,
         is_borderless = false,
         is_popout = true,
-        width = 960,
-        height = 780,
+        width = 1040,
+        height = 840,
         single_line = true,
-        items_per_page = 10,
+        items_per_page = 8,
         onMenuSelect = function(_, item)
             if item and item.callback then
                 UIManager:close(m)
@@ -354,7 +356,10 @@ function XrealPlugin:showXrealMenu()
     table.insert(items, {
         text = "Выйти в лаунчер",
         callback = function()
-            UIManager:quit()
+            if self.ui and self.ui.document and self.ui.onClose then
+                pcall(self.ui.onClose, self.ui)
+            end
+            UIManager:quit(0, true)
         end,
     })
 

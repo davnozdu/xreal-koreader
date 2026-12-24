@@ -26,8 +26,8 @@ local Xreal = Generic:extend{
     canReboot = no,
     canHWInvert = no,
     hasSystemFonts = yes,
-    display_dpi = 160,
-    home_dir = "/usrdata/books",
+    display_dpi = 240,
+    home_dir = "/media_data/books",
 }
 
 function Xreal:init()
