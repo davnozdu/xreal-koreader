@@ -11,6 +11,7 @@ int xreal_fb_get_filter(void);
 int xreal_fb_get_view_mode(void);
 int xreal_fb_set_view_mode(int mode);
 int xreal_is_worn(void);
+int xreal_fb_set_panel(int on);
 void xreal_pose_config(int tap_enabled, int head_enabled, int head_sensitivity);
 int xreal_pose_poll(void);
 int xreal_scroll_open(int top, int h);
@@ -103,6 +104,11 @@ end
 --- 1 = worn, 0 = removed, -1 = unknown
 function framebuffer:isWorn()
     return tonumber(xreal_fb.xreal_is_worn())
+end
+
+--- OLED power
+function framebuffer:setPanel(on)
+    return xreal_fb.xreal_fb_set_panel(on and 1 or 0) == 0
 end
 
 function framebuffer:configGestures(tap_enabled, head_enabled, head_sensitivity)

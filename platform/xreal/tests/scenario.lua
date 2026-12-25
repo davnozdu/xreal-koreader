@@ -242,6 +242,25 @@ function P.keyboard()
     leave()
 end
 
+function P.wear() -- in the scroll, with a sensor that the test controls
+    local u, Screen = ui(), Device.screen
+    local pl, state, panel = u.xreal, 1, true
+    Screen.isWorn = function() return state end
+    Screen.setPanel = function(_, on) panel = on; return true end
+    u.rolling:onGotoPage(4)
+    pl:setScrollSpeed(30); sleep(2.5); yes(pl.scrolling, "does not move")
+    state = 0; sleep(1.5); state = 1; sleep(0.5)
+    yes(pl.scrolling, "a short drop-out of the sensor stops the scroll")
+    state = 0; sleep(4); yes(not pl.scrolling and panel, "taken off: must stop, not go dark yet")
+    sleep(12.5); yes(not panel, "the panel stays lit")
+    local p = u.rolling.current_pos
+    key(PLUS); yes(panel, "a button does not wake the panel"); eq(u.rolling.current_pos, p, "the waking press moved the book")
+    sleep(1.5); yes(pl.scrolling, "does not go on after waking")
+    state = 1; sleep(1.5); key(X); yes(top().item_table, "no menu"); state = 0; sleep(17); yes(not panel, "does not go dark the second time")
+    key(MINUS); eq(row(open_menu()), 1, "the waking press went to the menu"); yes(panel, "dark over a menu"); leave()
+    state = 1; sleep(2.5); yes(panel and pl.scrolling, "does not go on when put on")
+end
+
 function P.window() menu("Окно", "Широкое"); sleep(3); error("did not restart") end
 function P.filewindow() key(ALT); choose("Окно"); choose("Весь"); sleep(3); error("did not restart") end
 function P.exit() menu("Выйти"); sleep(3); error("did not exit") end

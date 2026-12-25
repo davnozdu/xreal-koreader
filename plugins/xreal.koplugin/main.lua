@@ -18,6 +18,7 @@ local InputContainer = require("ui/widget/container/inputcontainer")
 local Menu = require("ui/widget/menu")
 local Notification = require("ui/widget/notification")
 local UIManager = require("ui/uimanager")
+local Widget = require("ui/widget/widget")
 local time = require("ui/time")
 
 if not Device.isXreal or not Device:isXreal() then
@@ -29,6 +30,7 @@ local Screen = Device.screen
 local EXIT_RESTART_BOOK, EXIT_RESTART_FILES = 85, 86 -- see platform/xreal/koreader.sh
 local JUMP_PX = 120
 local TICK_S = 0.25
+local REMOVED_S, DARK_S = 3, 15
 
 local FILTER_NAMES = {
     [0] = "Ночь (кремовый на чёрном)",
@@ -103,8 +105,7 @@ function XrealPlugin:init()
     self.scroll_paused = false
     self.auto_turn_at = nil
     self.worn = true
-    self.worn_checked = 0
-    self.worn_since = 0
+    self.worn_since = time.now()
 
     -- ALT must not ask questions or leave the program
     G_reader_settings:saveSetting("back_to_exit", "disable")
@@ -128,10 +129,8 @@ function XrealPlugin:init()
     self:wrapKeys()
 
     Screen.before_present = function() return self:onBeforePresent() end
-    if self.ui.document then
-        UIManager:scheduleIn(0.3, self.poll_task)
-        UIManager:scheduleIn(TICK_S, self.tick_task)
-    end
+    UIManager:scheduleIn(TICK_S, self.tick_task)
+    if self.ui.document then UIManager:scheduleIn(0.3, self.poll_task) end
 
     local th = os.getenv("XREAL_TEST_HOOK")
     if th and not _G._xreal_test_started then
@@ -142,6 +141,7 @@ end
 
 function XrealPlugin:onCloseWidget()
     self.closed = true
+    if self.dark then self:wake() end
     Screen:scrollStop()
     self.scrolling = false
     Screen.before_present = nil
@@ -181,24 +181,70 @@ function XrealPlugin:isReading(strict)
     return false
 end
 
---- False only when the sensor says the glasses are off. The state is asked for at most
--- once a second unless fresh is set.
-function XrealPlugin:isWorn(fresh)
+--- Follows the wear sensor. Its state drops out for a few seconds when the contact weakens,
+-- so one "removed" reading means little: the book stops after REMOVED_S and the panel goes
+-- dark after DARK_S (the launcher's own delay; it leaves the panel to the running app).
+function XrealPlugin:checkWear()
     local now = time.now()
-    if fresh or now - self.worn_checked >= time.s(1) then
-        self.worn_checked = now
-        local worn = Screen:isWorn() ~= 0
-        if worn and not self.worn then
-            self.worn_since = now
-        elseif self.worn and not worn then
-            -- Taken off: likely the end of reading, keep the place
-            UIManager:nextTick(function()
-                if not self.closed then self:syncScroll(); self:saveBook() end
-            end)
+    local state = Screen:isWorn()
+    if state == 0 then
+        self.worn_since = nil
+        if self.wear_override then return end
+        self.removed_at = self.removed_at or now
+        local away = now - self.removed_at
+        if self.worn and away >= time.s(REMOVED_S) then
+            self.worn = false
+            if self.ui.document then -- likely the end of reading: keep the place
+                self:suspendScroll()
+                self:saveBook()
+            end
         end
-        self.worn = worn
+        if not self.dark and away >= time.s(DARK_S) then
+            self:goDark()
+        end
+    else
+        self.worn_since = self.worn_since or now
+        self.removed_at = nil
+        self.wear_override = false
+        if not self.worn and now - self.worn_since >= time.s(0.5) then self:wake() end
     end
-    return self.worn
+end
+
+--- Panel off. The first button then only switches it on again, whatever is open: the sensor
+-- may be wrong, or someone wants to look.
+function XrealPlugin:goDark()
+    if not Screen:setPanel(false) then return end
+    self.dark = Widget:new{
+        name = "xreal_dark",
+        dimen = Geom:new{ x = 0, y = 0, w = 0, h = 0 },
+        paintTo = function() end,
+        handleEvent = function(_, event)
+            if event.handler == "onKeyPress" then
+                self.wear_override = true
+                self:wake()
+            end
+            return event.handler:match("^onKey") ~= nil
+        end,
+    }
+    UIManager:show(self.dark)
+end
+
+function XrealPlugin:wake()
+    self.worn = true
+    self.auto_turn_at = nil
+    if self.dark then
+        local guard = self.dark
+        self.dark = nil
+        UIManager:close(guard)
+        Screen:setPanel(true)
+        UIManager:setDirty("all", "full")
+    end
+end
+
+--- Gestures count only on the head, and not while the glasses are being put on.
+function XrealPlugin:gestureAllowed()
+    return Screen:isWorn() ~= 0 and self.worn and self.worn_since ~= nil
+        and time.now() - self.worn_since > time.s(1)
 end
 
 function XrealPlugin:cleanExit(code)
@@ -262,7 +308,7 @@ function XrealPlugin:pollGestures()
     if self.closed then return end
     local g = Screen:pollGesture()
     -- Taking the glasses off or putting them on shakes them: not a gesture
-    if g ~= 0 and self:isReading() and self:isWorn(true) and time.now() - self.worn_since > time.s(1) then
+    if g ~= 0 and self:isReading() and self:gestureAllowed() then
         if g == 1 or g == 5 then
             self:turn(1)
         elseif g == 2 and self:scrollWanted() then
@@ -284,7 +330,12 @@ end
 
 function XrealPlugin:tick()
     if self.closed then return end
-    local worn = self:isWorn() or not self.wear_pause
+    self:checkWear()
+    local worn = self.worn or not self.wear_pause
+    if not self.ui.document then -- the file list only watches the wear sensor
+        UIManager:scheduleIn(4 * TICK_S, self.tick_task)
+        return
+    end
     if self.scroll_pps > 0 and self.ui.rolling then
         self:tickScroll(worn)
     elseif self.auto_turn_sec > 0 then
@@ -768,7 +819,7 @@ function XrealPlugin:gestureItems()
         end
     end
     local sub = {
-        { text = "Стук по дужкам (правая вперёд, левая назад): " .. (self.tap_enabled and "да" or "нет"), keep = true,
+        { text = "Стук по дужке (правая вперёд, левая назад): " .. (self.tap_enabled and "да" or "нет"), keep = true,
           callback = set("tap_enabled", "xreal_tap_enabled", not self.tap_enabled) },
         { text = "Быстрый поворот головы и обратно: " .. (self.head_enabled and "да" or "нет"), keep = true,
           callback = set("head_enabled", "xreal_head_enabled", not self.head_enabled) },
@@ -881,6 +932,10 @@ function XrealPlugin:mainItems()
     if ui.document then
         add{ text = "Строка внизу (время, страница): показать / убрать", callback = function() self:toggleFooter() end }
     end
+    add{ text = "Поставить экран перед глазами", callback = function()
+        local f = io.open("/tmp/pose_recenter", "w") -- dpgdc watches for it
+        if f then f:close() end
+    end }
     add{ text = "Жесты", sub = function() return self:gestureItems() end }
     if ui.document and ui.kosync then
         add{ text = "Синхронизация между устройствами", sub = function() return self:syncItems() end }

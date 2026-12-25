@@ -1,6 +1,7 @@
 /* Host test for xreal_fb.c: colour, scroll engine and gestures, with a fake compositor.
  * cc -O2 -Wall -Wextra -o /tmp/fb_test platform/xreal/tests/fb_test.c -lm -lpthread -ldl && /tmp/fb_test */
 #define VIEW_CONF_PATH "/tmp/xreal_fb_test_view.conf"
+#define LENS_KICK_PATH "/tmp/xreal_fb_test_kick"
 #include "../xreal_fb.c"
 
 static int fails;
@@ -166,10 +167,33 @@ static void test_gestures(void) {
     CHECK(xreal_pose_poll() == GESTURE_TAP_NEXT && xreal_pose_poll() == GESTURE_TAP_NEXT && xreal_pose_poll() == 0, "two quick taps");
     S.hit_seq = 1;
     CHECK(xreal_pose_poll() == 0, "phost restart reported a tap");
+    S.tap_seq = 5; S.tap_side = 'R';
+    CHECK(xreal_pose_poll() == 0, "a series reported next to single taps");
+    /* a phost without single taps */
+    S.hit_seq = 0; g_pose.tap_inited = 0;
+    CHECK(xreal_pose_poll() == 0, "old series reported");
+    S.tap_seq++; S.tap_side = 'L';
+    CHECK(xreal_pose_poll() == GESTURE_TAP_PREV && xreal_pose_poll() == 0, "double tap with an old phost");
     g_pose.shm = NULL;
 }
 
+static int panel = -1;
+static int fake_screen(int on) { panel = on; return 0; }
+static void test_panel(void) {
+    setup(0);
+    g_fb.set_screen = fake_screen;
+    unlink(LENS_KICK_PATH);
+    xreal_fb_set_panel(1);
+    CHECK(panel == -1, "switched on twice");
+    xreal_fb_set_panel(0);
+    CHECK(panel == 0 && access(LENS_KICK_PATH, F_OK), "panel off");
+    xreal_fb_close();
+    CHECK(panel == 1 && !access(LENS_KICK_PATH, F_OK), "left with a dark panel");
+    unlink(LENS_KICK_PATH);
+}
+
 int main(void) {
+    test_panel();
     test_colour();
     for (int v = 0; v < VIEW_COUNT; v++) test_present(v);
     test_scroll();

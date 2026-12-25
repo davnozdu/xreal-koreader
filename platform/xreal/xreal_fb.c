@@ -12,7 +12,8 @@
  * intervals. Pages are therefore laid out once per screen, not once per frame.
  *
  * Gestures: /dev/shm/xreal_pose (written by phost, seqlock)
- *   - every temple tap: right = next, left = previous
+ *   - every temple tap: right = next, left = previous; with a phost that does not report
+ *     single taps, a double tap (it is known half a second later)
  *   - optional head flick: a quick turn AND return, so looking aside does nothing
  */
 
@@ -40,6 +41,9 @@
 #define CAP_GET_STATE 0x80014901UL /* cached state: 1 = near/worn, 2 = far/removed */
 #ifndef VIEW_CONF_PATH
 #define VIEW_CONF_PATH "/usrdata/opt/packages/koreader/xreal_view.conf"
+#endif
+#ifndef LENS_KICK_PATH
+#define LENS_KICK_PATH "/tmp/xreal_lens_kick"
 #endif
 #define POSE_SHM_PATH "/dev/shm/xreal_pose"
 
@@ -135,6 +139,8 @@ static struct {
     int (*free_frame)(struct display_frame *);
     int (*disable_channel)(int, int);
     int (*disable_layer)(int);
+    int (*set_screen)(int);   /* OLED power */
+    int panel_off;
     int (*send)(int, struct display_frame *);
     void *(*mmap_cache)(uint64_t, uint32_t);
     int (*munmap_cache)(void *, uint32_t);
@@ -164,7 +170,7 @@ static struct {
     struct xreal_pose_shm *shm;
     uint64_t retry_ms;
     int tap_inited;
-    uint32_t last_hit_seq;
+    uint32_t last_hit_seq, last_tap_seq;
     int tap_enabled, head_enabled;
     float head_rate_thresh;   /* deg/s that starts a flick */
     float head_angle_thresh;  /* deg it has to reach */
@@ -519,11 +525,28 @@ static int stock_open(void *lib) {
     return 0;
 }
 
+/* The launcher owns brightness and lenses, but while an app runs the panel is the app's. */
+static void panel_power(int on) {
+    g_fb.set_screen(on);
+    g_fb.panel_off = !on;
+    if (on) { /* tells the launcher to set brightness and lenses again */
+        int fd = open(LENS_KICK_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+        if (fd >= 0) close(fd);
+    }
+}
+
+int xreal_fb_set_panel(int on) {
+    if (!g_fb.opened || !g_fb.set_screen) return -1;
+    if (g_fb.panel_off == !!on) panel_power(!!on);
+    return 0;
+}
+
 static void scroll_shutdown(void);
 
 void xreal_fb_close(void) {
     scroll_shutdown();
     pthread_mutex_lock(&g_lock);
+    if (g_fb.panel_off) panel_power(1);
     if (g_fb.comp_render) {
         /* KOReader leaves with _exit(), so no destructor runs: give the compositor its
          * buffers back here, before the kernel frees memory that is still being scanned. */
@@ -550,7 +573,10 @@ int xreal_fb_open(int *out_w, int *out_h, int *out_stride) {
         build_matrix(FILTER_OLED_NIGHT);
 
         void *lib = dlopen("/lib/libdisplayservice.so", RTLD_NOW | RTLD_GLOBAL);
-        if (lib) g_fb.disable_layer = dlsym(lib, "AR_MPI_VO_DisableVideoLayer");
+        if (lib) {
+            g_fb.disable_layer = dlsym(lib, "AR_MPI_VO_DisableVideoLayer");
+            g_fb.set_screen = dlsym(lib, "NRDisplaySetScreenEnableBsp");
+        }
         int (*active)(void) = dlsym(RTLD_DEFAULT, "xreal_comp_active");
         if (active && active()) g_fb.comp_render = dlsym(RTLD_DEFAULT, "xreal_comp_render_i420");
         if (!lib && !g_fb.comp_render) {
@@ -826,7 +852,7 @@ int xreal_pose_poll(void) {
         g_pose.have_yaw = 0;
     }
 
-    uint32_t s1, s2, valid, hseq, hside;
+    uint32_t s1, s2, valid, hseq, hside, tseq, tside;
     float q[4];
     int tries = 0;
     do {
@@ -836,6 +862,8 @@ int xreal_pose_poll(void) {
         for (int i = 0; i < 4; i++) q[i] = g_pose.shm->q[i];
         hseq = g_pose.shm->hit_seq;
         hside = g_pose.shm->hit_side;
+        tseq = g_pose.shm->tap_seq;
+        tside = g_pose.shm->tap_side;
         __sync_synchronize();
         s2 = g_pose.shm->seq;
     } while ((s1 != s2 || (s1 & 1u)) && ++tries < 8);
@@ -843,7 +871,12 @@ int xreal_pose_poll(void) {
 
     if (!g_pose.tap_inited || hseq - g_pose.last_hit_seq > 4) { /* first look, or phost restarted */
         g_pose.last_hit_seq = hseq;
+        g_pose.last_tap_seq = tseq;
         g_pose.tap_inited = 1;
+    } else if (hseq == 0 && tseq != g_pose.last_tap_seq) { /* older phost: series only */
+        g_pose.last_tap_seq = tseq;
+        g_pose.have_yaw = 0;
+        if (g_pose.tap_enabled) return tside == 'R' ? GESTURE_TAP_NEXT : GESTURE_TAP_PREV;
     } else if (hseq != g_pose.last_hit_seq) {
         g_pose.last_hit_seq++; /* taps made during a slow page are delivered one by one */
         g_pose.have_yaw = 0;   /* the knock itself shakes the head */

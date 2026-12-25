@@ -25,6 +25,7 @@ part=${3:-all}
 {
     if [ $part != scroll ]; then
         phase book 0 0 '' book.epub &
+        phase wear 0 0 '' book.epub &
         { phase wide 0 1 '' book.epub; phase files 0 0 '' ''; } &
         { phase comic 0 2 '["xreal_scroll_pps"] = 60,' comic.cbz; phase exit 0 0 '' book.epub; } &
         { phase keyboard 0 0 '' book.epub; phase window 85 - '' book.epub; rm -f $CONF; phase filewindow 86 - '' ''; rm -f $CONF; } &
@@ -33,7 +34,7 @@ part=${3:-all}
     [ $part = buttons ] || phase scroll 0 0 '' book.epub
 } | tee "$OUT/result.txt"
 fail=0; grep -q "^FAIL" "$OUT/result.txt" && fail=1
-case $part in scroll) want=1 ;; buttons) want=8 ;; *) want=9 ;; esac
+case $part in scroll) want=1 ;; buttons) want=9 ;; *) want=10 ;; esac
 [ "$(grep -c "^PASS" "$OUT/result.txt")" = $want ] || fail=1
 for f in "$OUT"/*.ppm; do python3 -c 'import sys;from PIL import Image;Image.open(sys.argv[1]).save(sys.argv[1][:-3]+"png")' "$f" && rm "$f"; done
 exit $fail
