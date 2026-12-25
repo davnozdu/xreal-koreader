@@ -2,8 +2,9 @@ name: build-xreal-arm64
 
 on:
   push:
-    branches: ['master', 'main', 'fix/**']
-    tags: ['v*']
+    branches: ['master', 'main', 'fix/**', 'release/**']
+    # not v*: those tags start KOReader's own release workflow
+    tags: ['xreal-v*']
   workflow_dispatch:
 
 permissions:
@@ -164,16 +165,18 @@ jobs:
           done
           test "$bad" -eq 0
 
-          tar -czf dist/xreal-koreader-arm64.tar.gz -C dist xreal-koreader
-          (cd dist && sha256sum xreal-koreader-arm64.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          ls -lh dist/xreal-koreader-arm64.tar.gz
+          # the same program as a package for github.com/davnozdu/xreal-installer
+          case "$GITHUB_REF" in refs/tags/*) v=$GITHUB_REF_NAME ;; *) v=dev-$(git rev-parse --short HEAD) ;; esac
+          sh platform/xreal/make-xpkg.sh "$v" "$PWD/$PKG_DIR" "$PWD/dist/xreal-koreader.tar.gz"
+          (cd dist && sha256sum xreal-koreader.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          ls -lh dist/*.tar.gz
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: xreal-koreader-arm64
           path: |
-            dist/xreal-koreader-arm64.tar.gz
+            dist/xreal-koreader.tar.gz
             dist/SHA256SUMS.txt
 
   test:
@@ -197,9 +200,10 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil gcc
-          tar -xzf dl/xreal-koreader-arm64.tar.gz -C "$RUNNER_TEMP"
+          # the very files that go to the glasses
+          tar -xzf dl/xreal-koreader.tar.gz -C "$RUNNER_TEMP"
           sudo mkdir -p /usrdata/opt/packages/koreader && sudo chown "$USER" /usrdata/opt/packages/koreader
-          platform/xreal/tests/run.sh "$RUNNER_TEMP/xreal-koreader" "$RUNNER_TEMP/out" ${{ matrix.part }}
+          platform/xreal/tests/run.sh "$RUNNER_TEMP/opt/packages/koreader" "$RUNNER_TEMP/out" ${{ matrix.part }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -220,7 +224,12 @@ jobs:
           path: dist
       - uses: softprops/action-gh-release@v2
         with:
+          name: KOReader для XREAL One Pro ${{ github.ref_name }} (beta)
           fail_on_unmatched_files: true
+          body: |
+            **Beta.** KOReader для очков XREAL One Pro: книги, комиксы, автопрокрутка. На живых очках эта сборка ещё не проверена.
+            Ставится установщиком [xreal-installer](https://github.com/davnozdu/xreal-installer): `--with koreader`.
+            Книги кладите в `/media_data/books`. Программа большая: установщик заранее проверит место.
           files: |
-            dist/xreal-koreader-arm64.tar.gz
+            dist/xreal-koreader.tar.gz
             dist/SHA256SUMS.txt
